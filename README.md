@@ -258,6 +258,48 @@ skipped.
 
 ---
 
+## The model and the figure check
+
+**The model.** The web app's AI explanations come from `claude-sonnet-5-5`,
+effort medium, through one function, `src/model_call.py`, which makes every
+model call: one per break when you press Draft explanations. A reply is read
+by its stop reason first: a refusal, a reply cut off at the token limit, or a
+reply with no text shows one plain line and none of its text, and that break
+keeps the template's explanation, labelled as one. The command line calls no
+model. The app shows no cost estimate; Anthropic's pricing page, read on 6
+December 2026, gives `claude-sonnet-5-5` at USD 2 per million input tokens and
+USD 10 per million output tokens.
+
+**The figure check.** Every break's draft, the model's or the template's,
+passes through the figure check before it is shown: its explanation and its
+follow-up. It is P7's check, byte for byte (`src/checks.py`). It reads every
+number written in digits, with its units and sign, and the direction words
+(above, below, favourable, adverse, missed, offset and their kin), and
+compares them with the figures Python computed for that break
+(`src/figures.py`): each side's amount, each record's amount, the number of
+records on each side, and the difference. The break's references, dates and
+descriptions, the entity's name and the period's are set aside first, so the
+digits in "INV-2214" are never read as a figure. It flags for the reviewer and
+never blocks: the text is never changed. The flags appear under each draft in
+a box headed "Figures and words to check", after the draft on the command
+line, in a section of the PDF, in the audit line as `figure_check` with
+`checks_sha256`, and in the sign-off record as `acknowledged_flags`. The
+worked example's explanations are the template's, and nothing in them is
+flagged.
+
+Its limits, each in one sentence:
+
+- Numbers spelt out in words are not read ("two records").
+- A number binds to the nearest figure name in its clause: a number in a
+  clause that names neither side nor the difference is checked against every
+  figure of the break.
+- Offset words need a favourable and an adverse movement.
+- The check knows budget, last year and forecast as comparators, and a
+  reconciliation has none of them, so a draft's direction words are not
+  checked; its numbers are.
+
+---
+
 ## Governance note
 
 The AI narration is explicitly advisory. The narrate phase instructs the
@@ -334,6 +376,11 @@ src/
   step6_resolve.py               Layer 7: resolution actions, lock persistence
   step7_record.py                Layer 8: PDF report, JSONL audit trail
   signoff.py                     The sign-off rule: a named reviewer types SIGN (DRAFT or FINAL)
+  model_call.py                  The one function that calls the model
+  checks.py                      The figure check, P7's, byte for byte
+  figures.py                     The figures a break's draft is checked against
+  hashing.py                     The one hash of an input file, P7's, byte for byte
+  lineage.py                     The input files a run read, and the text signed
 
 streamlit_app/
   Home.py                        Entry point, landing page, API key gate
@@ -347,6 +394,7 @@ streamlit_app/
     claude_client.py             BYO-key client builder
     audit.py                     Session audit: build_audit_record, record_run
     errors.py                    Friendly API error messages
+    figure_box.py                The "Figures and words to check" box
   views/
     1_How_the_Model_Works.py     Plain-language explanation of the tool
     2_Reconciliation.py          The tool: matching, breaks, resolution, sign-off, PDF
@@ -357,9 +405,18 @@ data/
   bank_statement.csv             17 bank records (side A), sample month
   cash_book.csv                  20 book records (side B), sample month
 
+scripts/
+  live_check.py                  The owner's live check of the model path
+
 tests/
-  test_pipeline.py               210 tests
-  test_signoff.py                9 tests: the sign-off rule
+  conftest.py                    The network guard and the generated test count
+  test_pipeline.py               The pipeline, the pages and the review fixes
+  test_signoff.py                The sign-off rule
+  test_checks.py                 The figure check (P7's tests, byte for byte)
+  test_hashing.py                The file hash (P7's tests, byte for byte)
+  test_step9.py                  The model, the figure check and the hashes
+  test_guard.py                  The network guard
+  test_counts.py                 The generated test count
 
 output/                          Generated files (gitignored)
 ```
@@ -375,16 +432,40 @@ break's content, so a re-run reproduces prior review decisions automatically
 when the figures still match. Stale locks (where the underlying figures have
 changed) are flagged for re-review rather than silently reapplied.
 
+Each input file is hashed from its raw bytes (SHA-256, `src/hashing.py`,
+P7's) and recorded in full as `input_files`, keyed by its path. The record
+also keeps the model and effort that drafted the explanations (none when
+every draft is the template's) and the figure check's flags, and a new PDF
+prints the first 12 characters of each input's hash. The reconciliation ID
+is a hash of the two file names, not a content hash: `input_files` is what
+names the content. When you sign off on the web, the sign-off record holds
+the same `input_files`, the flags acknowledged as `acknowledged_flags`, and
+`signed_text_sha256`, the SHA-256 of the exact result signed (the audit
+record without its run time, the same text whose change turns a sign-off
+back into a DRAFT), so a signed result names the inputs it came from.
+
 ---
 
 ## Test suite
 
-219 tests, no real API calls:
+<!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
+The suite has **553 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+<!-- /test-count -->
+
+The suite blocks every connection that leaves this machine, including during
+imports and fixtures. Connections to localhost are allowed for local stand-in
+servers. No test makes a real API call: a fake client plays the model, with
+every reply kind on both call paths.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests -v
+python -m pytest
 ```
+
+A full, passing run writes the count above and `generated/test_counts.json`;
+when tests are added or removed, run `python -m pytest --update-counts` once.
+CI runs the suite on Python 3.13 and 3.14 on every push and pull request,
+installed from the lock files (`.github/workflows/tests.yml`).
 
 The test classes cover loading, matching, classification, narration,
 resolution, lock persistence, stale-lock detection, PDF generation,

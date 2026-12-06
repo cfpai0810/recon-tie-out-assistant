@@ -22,6 +22,7 @@ from streamlit_app.lib.theme import header_html, inject_css
 from streamlit_app.lib.governance_layers import governance_layers_html
 from streamlit_app.lib.lock_lifecycle import lock_lifecycle_html
 from streamlit_app.lib.pipeline_flow import pipeline_flow_html
+from config import EFFORT, MODEL
 
 st.markdown(inject_css(), unsafe_allow_html=True)
 
@@ -131,6 +132,63 @@ st.write(
     "tuples (side, reference, signed_amount, date). A break keeps the "
     "same key across re-runs as long as the underlying transactions are "
     "unchanged.")
+
+st.markdown("---")
+
+
+# -- The model and the figure check (Step 9) -----------------------------------
+st.markdown("#### The model and the figure check")
+st.write(
+    "The AI explanations come from {model}, run at effort {effort}, "
+    "through one function that makes every model call: one per break when "
+    "you press Draft explanations. A reply is read by its stop reason "
+    "first: a refusal, a reply cut off at the token limit, or a reply with "
+    "no text shows one plain line and none of its text, and that break "
+    "keeps the template's explanation. The command line calls no model. "
+    "The app shows no cost estimate; Anthropic's pricing page, read on 6 "
+    "December 2026, gives {model} at USD 2 per million input tokens and "
+    "USD 10 per million output tokens.".format(model=MODEL, effort=EFFORT))
+st.write(
+    "Every break's draft, the model's or the template's, passes through "
+    "the figure check before it is shown: its explanation and its "
+    "follow-up. It is P7's check, byte for byte. It reads each number "
+    "written in digits, with its units and sign, and the direction words "
+    "(above, below, favourable, adverse, missed, offset and their kin), "
+    "and compares them with the figures Python computed for that break: "
+    "each side's amount, each record's amount, the number of records on "
+    "each side, and the difference. The break's references, dates and "
+    "descriptions are set aside first, so the digits in a reference are "
+    "never read as a figure. It flags for the reviewer and never blocks: "
+    "the text is never changed. The flags show in the Figures and words "
+    "to check box under each draft, after the draft on the command line, "
+    "in the PDF, in the audit record and in the sign-off. The worked "
+    "example's explanations are the template's, and nothing in them is "
+    "flagged.")
+st.markdown("Its limits:")
+for _limit in (
+        "Numbers spelt out in words are not read.",
+        "A number binds to the nearest figure name in its clause: a number "
+        "in a clause that names neither side nor the difference is checked "
+        "against every figure of the break.",
+        "Offset words need a favourable and an adverse movement.",
+        "The check knows budget, last year and forecast as comparators, and "
+        "a reconciliation has none of them, so a draft's direction words "
+        "are not checked; its numbers are."):
+    st.markdown("- " + _limit)
+
+st.markdown("**The input hashes.**")
+st.write(
+    "Every run hashes its two input files, the bank statement and the cash "
+    "book, from their raw bytes (SHA-256). The audit record keeps them in "
+    "full as input_files, and a new PDF prints the first 12 characters of "
+    "each. The reconciliation ID is a hash of the two file names, not a "
+    "content hash. The sign-off record holds the same input hashes and the "
+    "SHA-256 of the exact result signed, so a signed result names the "
+    "inputs it came from.")
+st.write(
+    "Every reply kind the model can give is tested on both call paths with a "
+    "fake client, and no test reaches the network. CI runs the suite on "
+    "Python 3.13 and 3.14 on every push.")
 
 st.markdown("---")
 
