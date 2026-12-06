@@ -35,6 +35,8 @@ from reportlab.platypus import (
     KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
+from config import EFFORT
+from src import figures, lineage
 from src.signoff import SignOff, pdf_name, pdf_status_line
 from src.state import (
     BreakType, MatchType, ReconciliationState, ResolutionType,
@@ -122,6 +124,7 @@ def _audit_record(state: ReconciliationState, *,
         })
 
     breaks_summary = []
+    flags_seen = []
     for b in state.breaks:
         entry = {
             "break_type": b.break_type.value,
@@ -136,6 +139,12 @@ def _audit_record(state: ReconciliationState, *,
         if draft:
             entry["explanation"] = draft.explanation
             entry["follow_up"] = draft.follow_up
+            # Step 9: who wrote the draft, and the figure check's flags on it
+            entry["drafted_by"] = draft.model if draft.source == "model" else "template"
+            flags = figures.check_draft(draft, b, state.side_a_label,
+                                        state.side_b_label)
+            entry["figure_check"] = figures.flag_records(flags)
+            flags_seen.extend(flags)
 
         res = state.resolutions.get(b.stable_break_key)
         if res:
@@ -149,6 +158,9 @@ def _audit_record(state: ReconciliationState, *,
             }
         breaks_summary.append(entry)
 
+    # The model that served the run's model drafts, if any (Step 9a)
+    served = sorted({d.model for d in state.drafts.values()
+                     if d.source == "model" and d.model})
     return {
         "run_id": now,
         "reconciliation_id": state.reconciliation_id,
@@ -167,7 +179,26 @@ def _audit_record(state: ReconciliationState, *,
         "problems": len(state.problems),
         "matches": matches_summary,
         "breaks": breaks_summary,
+        # Step 9: the model and effort of the model drafts (None when every
+        # draft is a template); each input file with the SHA-256 of its raw
+        # bytes; and the figure check's flags on every draft, with the
+        # SHA-256 of the check that ran
+        "model": served[0] if served else None,
+        "effort": EFFORT if served else None,
+        "input_files": dict(state.input_files),
+        **figures.figure_check_record(flags_seen),
     }
+
+
+def result_text(state: ReconciliationState, *, tolerance_abs: float = 0.02,
+                tolerance_rel: float = 0) -> str:
+    """The result as one text: the audit record without its run time, as
+    the PDF prints it. The web sign-off's fingerprint is its SHA-256, and a
+    sign-off record keeps that hash as signed_text_sha256 (Step 9c)."""
+    record = _audit_record(state, tolerance_abs=tolerance_abs,
+                           tolerance_rel=tolerance_rel)
+    del record["run_id"]
+    return json.dumps(record, sort_keys=True, default=str)
 
 
 def build_pdf_bytes(state: ReconciliationState, *,
@@ -495,6 +526,25 @@ def build_pdf_bytes(state: ReconciliationState, *,
         brk_table.setStyle(TableStyle(brk_styles))
         story.append(brk_table)
         story.append(Spacer(1, 18))
+
+    # ── The figure check on the drafts (Step 9b) ─────────────────────
+    if state.drafts:
+        story.append(Paragraph(figures.BOX_TITLE, S_H2))
+        story.append(Spacer(1, 4))
+        flags_by_break = figures.check_drafts(state)
+        for line in figures.box_lines(figures.all_flags(flags_by_break)):
+            story.append(Paragraph(_pdf_safe(line), S_BODY))
+        story.append(Spacer(1, 10))
+
+    # ── The input files, each with the first 12 characters of its SHA-256
+    # (Step 9c); the audit record carries them in full
+    if state.input_files:
+        story.append(Paragraph("Input files", S_H2))
+        story.append(Spacer(1, 4))
+        for path, sha in state.input_files.items():
+            story.append(Paragraph("{}  SHA-256 {}".format(
+                _pdf_safe(path), lineage.short(sha)), S_BODY))
+        story.append(Spacer(1, 10))
 
     # ── TIER 3: sign-off, governance, metadata ───────────────────────
     sign_items = []

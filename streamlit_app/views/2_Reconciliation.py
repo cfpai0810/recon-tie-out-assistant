@@ -29,6 +29,7 @@ from streamlit_app.lib.theme import (
 from streamlit_app.lib.key_gate import render_key_gate
 from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import record_run
+from streamlit_app.lib.figure_box import figure_box_html
 from config import (
     BANK_STATEMENT_FILE, CASH_BOOK_FILE, ENTITY_NAME, TOLERANCE_ABS,
     TOLERANCE_REL, DATA_DIR,
@@ -42,7 +43,8 @@ from src.step6_resolve import (
     adjusted_part, adjustment_refusal,
 )
 from src.step5_narrate import narrate, _build_ai_prompt, _templated_draft
-from src.step7_record import _audit_record, build_pdf_bytes
+from src.step7_record import build_pdf_bytes, result_text
+from src import figures, lineage
 from src.signoff import SCOPE_NOTE, WORD_HELP, WORD_LABEL, SignOff, sign_off
 from src.state import Break, BreakType, MatchType, ResolutionType, Resolution
 
@@ -536,6 +538,11 @@ def _render_explanation(brk, state):
             _html.escape(draft.explanation)),
         unsafe_allow_html=True)
     st.caption("Suggested follow-up: {}".format(draft.follow_up))
+    # Step 9b: the figure check's flags on this draft, the model's or the
+    # template's; the draft itself is never changed
+    st.markdown(figure_box_html(figures.check_draft(
+        draft, brk, state.side_a_label, state.side_b_label)),
+        unsafe_allow_html=True)
     if is_ai:
         prompts = st.session_state.get(_PROMPTS_KEY, {})
         prompt = prompts.get(brk.stable_break_key)
@@ -802,16 +809,16 @@ def _fingerprint(state, tolerance_abs, tolerance_rel):
     matches, and every break with its decision and its explanation (the
     audit record without its run time). A sign-off stands only while this
     is unchanged."""
-    record = _audit_record(state, tolerance_abs=tolerance_abs,
-                           tolerance_rel=tolerance_rel)
-    del record["run_id"]
-    text = json.dumps(record, sort_keys=True, default=str)
+    text = result_text(state, tolerance_abs=tolerance_abs,
+                       tolerance_rel=tolerance_rel)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sign_off(state, fingerprint, outstanding):
+def _sign_off(state, fingerprint, outstanding, links):
     """The Sign off button (on_click, as in Project 6). The rule decides; the
-    page keeps the sign-off, the result it was signed for, and the audit row."""
+    page keeps the sign-off, the result it was signed for, and the audit row,
+    with links (Step 9: every figure-check flag acknowledged, the input
+    files, and the SHA-256 of the result signed)."""
     signed, refusal = sign_off(
         st.session_state.get(_REVIEWER_KEY), st.session_state.get(_SIGN_KEY),
         already_signed=_SIGNED_OFF_KEY in st.session_state)
@@ -820,7 +827,7 @@ def _sign_off(state, fingerprint, outstanding):
         return
     st.session_state[_SIGNED_OFF_KEY] = signed
     st.session_state[_SIGNED_FOR_KEY] = fingerprint
-    record_run(state, signed, outstanding)
+    record_run(state, signed, outstanding, links)
 
 
 def _render_signoff(state, tolerance_abs, tolerance_rel):
@@ -864,10 +871,19 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
         st.markdown(outstanding[-1])
     else:
         st.markdown("Nothing is outstanding.")
+    # Step 9b: the summary lists every flag the figure check raised on the
+    # drafts, and a sign-off keeps them, with the input files and the hash
+    # of the result signed (9c)
+    flags = figures.all_flags(figures.check_drafts(state))
+    st.markdown(figure_box_html(flags), unsafe_allow_html=True)
+    links = lineage.signoff_links(
+        flags=figures.flag_records(flags), input_files_used=state.input_files,
+        signed_text=result_text(state, tolerance_abs=tolerance_abs,
+                                tolerance_rel=tolerance_rel))
     st.text_input("Reviewer name", key=_REVIEWER_KEY)
     st.text_input(WORD_LABEL, key=_SIGN_KEY, help=WORD_HELP)
     st.button("Sign off", key="btn_signoff", type="primary", on_click=_sign_off,
-              args=(state, fingerprint, outstanding))
+              args=(state, fingerprint, outstanding, links))
     st.caption(SCOPE_NOTE)
     if refusal:
         st.warning(refusal)
@@ -979,6 +995,10 @@ def _render_example_break(brk, state, res, draft, is_ai=False):
         st.markdown(
             '<div class="sc-narrative">{}</div>'.format(
                 _html.escape(draft.explanation)),
+            unsafe_allow_html=True)
+        # Step 9b: the figure check's flags on this draft
+        st.markdown(figure_box_html(figures.check_draft(
+            draft, brk, state.side_a_label, state.side_b_label)),
             unsafe_allow_html=True)
         if is_ai:
             prompts = st.session_state.get(_PROMPTS_KEY, {})

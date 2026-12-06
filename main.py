@@ -28,10 +28,18 @@ from src.step4_classify import classify
 from src.step5_narrate import narrate
 from src.step6_resolve import resolve
 from src.step7_record import record
+from src import figures
 
 
-def _cli_ask(brk, drafts):
-    """Interactive prompt for the CLI resolve loop."""
+def _side_labels():
+    """The two sides' labels, as load() names them from the file names."""
+    return tuple(Path(str(f)).stem.replace("_", " ").title()
+                 for f in (BANK_STATEMENT_FILE, CASH_BOOK_FILE))
+
+
+def _cli_ask(brk, drafts, labels=None):
+    """Interactive prompt for the CLI resolve loop. labels are the two
+    sides' labels (the state's), for the figure check."""
     print(f"\n{'=' * 60}")
     print(f"Break: {brk.break_type.value}")
     if brk.side_a_records:
@@ -47,6 +55,11 @@ def _cli_ask(brk, drafts):
         label = "AI explanation" if draft.source == "model" else "Explanation (template)"
         print(f"\n  {label}: {draft.explanation}")
         print(f"  Suggested follow-up: {draft.follow_up}")
+        # Step 9b: the figure check's flags on the draft, after its text
+        flags = figures.check_draft(draft, brk, *(labels or _side_labels()))
+        print("\n  " + figures.BOX_TITLE.upper())
+        for line in figures.box_lines(flags):
+            print("    - " + line)
 
     if brk.break_type == BreakType.MANY_TO_ONE_SUGGESTION:
         print("\n  ** MATCH SUGGESTION: review the pairing above. **")
