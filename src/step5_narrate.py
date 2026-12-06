@@ -6,7 +6,8 @@
 #   - narrate():           generate an explanation and follow-up for each break
 #   - _templated_draft():  deterministic fallback when the AI is unavailable
 #   - _build_ai_prompt():  construct the prompt for Claude
-#   - _call_ai():          call the Claude API and parse the response
+#   - _call_ai():          one model call through src/model_call.py
+#   - draft_from():        a call's reply, its JSON read into a draft
 #
 # Core rule: the AI explains breaks it did not choose. It never decides
 # what is a break, never changes a figure, and if it fails, the break
@@ -20,11 +21,14 @@ from __future__ import annotations
 
 import json
 
-import anthropic
-
-from config import MODEL
-
+from src.model_call import (  # noqa: F401  (failure_code: lib/errors.py takes it from here)
+    ModelCallFailed, call_model, failure_code, text_of,
+)
 from src.state import Break, BreakType, Draft, ReconciliationState
+
+# The system prompt: who the model is. The break and what to write are the
+# user prompt (_build_ai_prompt), as the page shows it.
+SYSTEM_PROMPT = "You are a bank reconciliation assistant."
 
 
 _TEMPLATES = {
@@ -206,40 +210,21 @@ def _build_ai_prompt(brk: Break, side_a_label: str, side_b_label: str) -> str:
     return "\n".join(lines)
 
 
-def failure_code(exc):
-    """The kind of failed model call, or None when exc is not one. Follows the
-    exception's causes, so an engine that wraps the SDK's error still maps.
-
-    The one mapping from exceptions to codes: the web app's error messages
-    (streamlit_app/lib/errors.py) import it from here."""
-    seen = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        if isinstance(exc, anthropic.AuthenticationError):
-            return "key_rejected"
-        if isinstance(exc, anthropic.PermissionDeniedError):
-            return "key_forbidden"
-        if isinstance(exc, anthropic.NotFoundError):
-            return "model_not_found"
-        if isinstance(exc, anthropic.RateLimitError):
-            return "rate_limited"
-        if isinstance(exc, anthropic.APIStatusError):
-            return "bad_request" if exc.status_code < 500 else "service_unavailable"
-        if isinstance(exc, anthropic.APIConnectionError):
-            return "service_unavailable"
-        exc = exc.__cause__ or exc.__context__
-    return None
-
-
 def _call_ai(client, prompt: str) -> Draft:
-    """One model call for one break. A failure is raised, not hidden: the
-    caller records why and falls back to the template."""
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=400,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    text = response.content[0].text.strip()
+    """One model call for one break, through src/model_call.py (Step 9a). A
+    failure is raised, not hidden: ModelCallFailed with its code for a
+    failed call, a refusal, a reply cut off or one with no text, and
+    ValueError for a reply that is not the JSON asked for. The caller
+    records why and falls back to the template."""
+    return draft_from(call_model(client, system=SYSTEM_PROMPT, user=prompt))
+
+
+def draft_from(result) -> Draft:
+    """The draft in a call's reply (src/model_call.py's CallResult), labelled
+    with the model that served it. ModelCallFailed with its code when the
+    call came to no text; ValueError (or KeyError, IndexError, AttributeError,
+    TypeError) when the text is not the JSON asked for."""
+    text = text_of(result).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     data = json.loads(text)
@@ -247,6 +232,7 @@ def _call_ai(client, prompt: str) -> Draft:
         explanation=data.get("explanation", ""),
         follow_up=data.get("follow_up", ""),
         source="model",
+        model=result.costed_model,
     )
 
 
@@ -275,9 +261,8 @@ def narrate(state: ReconciliationState, client=None) -> ReconciliationState:
             prompt = _build_ai_prompt(brk, state.side_a_label, state.side_b_label)
             try:
                 draft = _call_ai(client, prompt)
-            except anthropic.APIError as exc:
-                state.narration_failure = (state.narration_failure or failure_code(exc)
-                                           or "service_unavailable")
+            except ModelCallFailed as exc:
+                state.narration_failure = state.narration_failure or exc.code
             except (ValueError, KeyError, IndexError, AttributeError, TypeError):
                 # The reply arrived but was not the JSON asked for.
                 state.narration_failure = state.narration_failure or "unreadable_reply"

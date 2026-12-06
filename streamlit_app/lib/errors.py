@@ -27,6 +27,12 @@ MODEL_FAILURE_MESSAGES = {
     "service_unavailable": "Anthropic could not be reached or is busy. This is usually "
                            "temporary, so try again in a moment.",
     "unreadable_reply": "The model replied, but not in the form this app asked for.",
+    # Step 9a: a reply that stopped on refusal, and one cut off at max_tokens.
+    # Neither shows any of its text.
+    "model_refused": "The model declined to write this, so nothing it wrote is shown. "
+                     "Try again.",
+    "reply_cut_off": "The model's reply was cut off before it finished, so nothing it "
+                     "wrote is shown. Try again.",
 }
 KEY_LOOKS_COMPLETE = "Key looks complete. It is checked when you first run the model."
 

@@ -9,7 +9,9 @@
 #   - MAX_MANY_TO_ONE_ITEMS:        many-to-one combination cap
 #   - MANY_TO_ONE_DATE_WINDOW_DAYS: many-to-one date window
 #   - ENTITY_NAME:                  reporting entity label
-#   - MODEL:                        the model that drafts the explanations
+#   - PERIOD_NAME:                  the period the sample reconciles
+#   - CURRENCY_CODE:                the currency the figure check reads
+#   - MODEL, EFFORT, MAX_TOKENS:    the model that drafts the explanations
 #
 # Core rule: every tunable threshold lives here, not in the step that
 # uses it. Changing a bound never requires editing a step file.
@@ -36,6 +38,19 @@ MAX_MANY_TO_ONE_ITEMS = 4
 MANY_TO_ONE_DATE_WINDOW_DAYS = 14
 
 ENTITY_NAME = "Valencia Operations"
+PERIOD_NAME = "June 2026"
 
-# The model that drafts break explanations, the same as Projects 1 to 4.
-MODEL = "claude-sonnet-4-6"
+# The currency the figure check (src/checks.py) reads a draft's amounts in:
+# the entity's, as in Projects 1 to 4. The reconciliation itself treats
+# every amount as one currency; an amount a draft writes in another
+# currency is flagged for the reviewer.
+CURRENCY_CODE = "EUR"
+
+# The model that drafts break explanations, the same as Projects 1 to 4
+# (Step 9a). EFFORT is sent as output_config={"effort": EFFORT}; no sampling
+# parameter is ever sent. With no thinking field the model runs with
+# adaptive thinking, and MAX_TOKENS covers the thinking and the text
+# together. This file is the only one that names the model.
+MODEL = "claude-sonnet-5-5"
+EFFORT = "medium"
+MAX_TOKENS = 16000

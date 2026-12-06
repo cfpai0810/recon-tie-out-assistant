@@ -106,6 +106,7 @@ class Draft:
     explanation: str
     follow_up: str
     source: str = "template"        # "template" or "model": who wrote the text
+    model: str = ""                 # the model that served a model draft (Step 9a)
 
 
 @dataclass
@@ -137,6 +138,7 @@ class ReconciliationState:
     breaks: list[Break] = field(default_factory=list)
     drafts: dict[str, Draft] = field(default_factory=dict)
     narration_failure: str = ""     # code of the first failed model call, "" if none
+    input_files: dict[str, str] = field(default_factory=dict)  # path: SHA-256 (Step 9c)
     resolutions: dict[str, Resolution] = field(default_factory=dict)
     raw_difference: Decimal = Decimal("0")
     side_a_total: Decimal = Decimal("0")
