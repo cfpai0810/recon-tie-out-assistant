@@ -2035,7 +2035,8 @@ class TestDeploymentPins:
 
 class _FakeClient:
     """Stands in for the Anthropic client: records each request, and either
-    replies with the given text or raises the given error. No network."""
+    replies with the given text, as the SDK gives a reply (a text block, the
+    stop reason end_turn and usage), or raises the given error. No network."""
 
     def __init__(self, reply=None, error=None):
         self.calls = []
@@ -2043,11 +2044,11 @@ class _FakeClient:
         self._reply, self._error = reply, error
 
     def create(self, **kwargs):
-        from types import SimpleNamespace
+        from tests import step9_fakes as fakes
         self.calls.append(kwargs)
         if self._error is not None:
             raise self._error
-        return SimpleNamespace(content=[SimpleNamespace(text=self._reply)])
+        return fakes.reply([fakes.text_block(self._reply)])
 
 
 def _status_error(cls, status):
@@ -2074,7 +2075,7 @@ class TestModelCall:
         from src.step5_narrate import narrate
         client = _FakeClient(reply='{"explanation": "E.", "follow_up": "F."}')
         narrate(_classified_sample(), client)
-        assert config.MODEL == "claude-sonnet-4-6"
+        assert config.MODEL == "claude-sonnet-5-5"
         assert client.calls and {c["model"] for c in client.calls} == {config.MODEL}
         for path in list((ROOT / "src").glob("*.py")) + list((ROOT / "streamlit_app").rglob("*.py")):
             assert "claude-sonnet-4-2025" not in path.read_text(encoding="utf-8"), path
@@ -2146,7 +2147,11 @@ class TestModelCall:
 
 # ── STEP 2: KEY GATE, ONE ERROR MAPPING, RETRY ──────────────────────
 
-_TEST_KEY = "sk-ant-api03-" + "x" * 90
+# The stand-in key (Step 9): never a key's own prefix. The key gate's format
+# check takes it for the tests in this file (_stand_in_key_accepted below).
+# The real check is tested in test_step9.py's Test9dTheRealKeyCheck: the
+# prefix pinned by its parts, and the function itself, unpatched.
+_TEST_KEY = "stand-in"
 _HOME = ROOT / "streamlit_app" / "Home.py"
 _RECON_PAGE = ROOT / "streamlit_app" / "views" / "2_Reconciliation.py"
 
@@ -2163,6 +2168,16 @@ _MODEL_ERRORS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _stand_in_key_accepted(monkeypatch):
+    """The key gate takes a key that starts with the stand-in text as
+    complete, and judges every other key by its real check."""
+    from streamlit_app.lib import claude_client, key_gate
+    real = claude_client.looks_like_anthropic_key
+    monkeypatch.setattr(key_gate, "looks_like_anthropic_key", lambda key: (
+        (key or "").strip().startswith(_TEST_KEY) or real(key)))
+
+
 class _StandInAnthropic:
     """Takes the place of anthropic.Anthropic while an AppTest runs the app,
     so no call reaches the network. While `failing` is set every call is
@@ -2174,12 +2189,12 @@ class _StandInAnthropic:
         self.messages = self
 
     def create(self, **kwargs):
-        from types import SimpleNamespace
+        from tests import step9_fakes as fakes
         if type(self).failing:
             import anthropic
             raise _status_error(anthropic.AuthenticationError, 401)
-        return SimpleNamespace(content=[SimpleNamespace(
-            text='{"explanation": "Model text.", "follow_up": "Model step."}')])
+        return fakes.reply([fakes.text_block(
+            '{"explanation": "Model text.", "follow_up": "Model step."}')])
 
 
 @pytest.fixture
@@ -2771,6 +2786,25 @@ _SAMPLE_OPEN = [
     "Unmatched INT-JUN, difference 12.15: not yet resolved.",
 ]
 _SAMPLE_LEFT = "Remaining unexplained: -1,381.15."
+# The figure check's box in the DRAFT section (Step 9b): the stand-in's and
+# the templates' drafts carry no figure the check would flag
+from streamlit_app.lib.figure_box import figure_box_html  # noqa: E402
+_NOTHING_FLAGGED_BOX = figure_box_html([])
+
+
+# Step 9's two sections in a new PDF: the figure check's (nothing is flagged
+# on the sample's drafts) and the input files' (the first 12 characters of
+# each SHA-256). Without them a PDF reads as it did before Step 9.
+_STEP9_SECTIONS = (
+    "Figures and words to check The figure check found nothing to flag. "
+    "Input files data/bank_statement.csv SHA-256 0fb51bf04ad0 "
+    "data/cash_book.csv SHA-256 5d62d607df79 ")
+
+
+def _without_step9_sections(text):
+    """A PDF's text without Step 9's two sections, each there exactly once."""
+    assert text.count(_STEP9_SECTIONS) == 1
+    return text.replace(_STEP9_SECTIONS, "")
 
 
 def _signoff_section(at):
@@ -2859,7 +2893,8 @@ class TestStep5bSignOff:
         assert headings[-2:] == ["##### Reconciled position", "##### Sign-off"]
         section = _signoff_section(at)
         assert section == ["##### Sign-off", _SENTENCE, _DRAFT_CHIP,
-                           "Outstanding before you sign:", section[4], _SAMPLE_LEFT]
+                           "Outstanding before you sign:", section[4], _SAMPLE_LEFT,
+                           _NOTHING_FLAGGED_BOX]
         assert _numbered(section[4]) == _SAMPLE_OPEN
         assert [(t.label, t.help) for t in live.text_input
                 if t.key in ("p5_reviewer", "p5_sign")] == [
@@ -3003,7 +3038,8 @@ class TestStep5bSignOff:
         at.session_state["reconciled"] = True
         at.run()
         section = _signoff_section(at)
-        assert section == ["##### Sign-off", _SENTENCE, _DRAFT_CHIP, "Nothing is outstanding."]
+        assert section == ["##### Sign-off", _SENTENCE, _DRAFT_CHIP, "Nothing is outstanding.",
+                           _NOTHING_FLAGGED_BOX]
         _sign(at)
         assert at.session_state["recon_audit"][0]["acknowledged_at_sign_off"] == []
         final = _pdf_text(downloads(at, "Download the FINAL PDF"))
@@ -3022,7 +3058,8 @@ class TestStep5bSignOff:
         assert status + " RECONCILED WITH 1 OPEN ITEM Remaining unexplained" in text
         assert line + " This reconciliation was prepared" in text
         assert "Signed off: " not in text and "DRAFT: not signed off" not in text
-        # The rest as on main, apart from the time it was generated. Page
+        # The rest as on main, apart from the time it was generated and
+        # Step 9's two sections. Page
         # furniture (the footers, the repeated table header) is left out: the
         # status line moves one row of the breaks table to page 2.
         as_on_main = text.replace(status + " ", "").replace(
@@ -3031,6 +3068,7 @@ class TestStep5bSignOff:
                       r"|Type Side A Side B Difference Resolution ", "", as_on_main)
         body = re.sub(r"Generated: \d{1,2} [A-Za-z]+ \d{4} \d\d:\d\d UTC",
                       "Generated: <time>", body)
+        body = _without_step9_sections(body)
         assert hashlib.sha256(body.encode("utf-8")).hexdigest() == (
             "0d11bdd956c73819bcc0a287e7a7dd7d175b75daa94fa875a8913409d56ed20f")
         # The example tab shows no sign-off text on screen.
@@ -3038,7 +3076,8 @@ class TestStep5bSignOff:
 
     def test_5b_cli_pdf_is_unchanged(self, tmp_path):
         # The CLI has no sign-off: its PDF carries no status line and reads
-        # exactly as on main (0f28fca) apart from the time it was generated.
+        # exactly as on main (0f28fca) apart from the time it was generated
+        # and Step 9's two sections.
         import hashlib
         import re
         from config import TOLERANCE_ABS, TOLERANCE_REL
@@ -3053,6 +3092,7 @@ class TestStep5bSignOff:
         masked = re.sub(r"Generated: \d{1,2} [A-Za-z]+ \d{4} \d\d:\d\d UTC",
                         "Generated: <time>", text)
         assert masked.count("Generated: <time>") == 2
+        masked = _without_step9_sections(masked)
         assert hashlib.sha256(masked.encode("utf-8")).hexdigest() == (
             "578189bfb3a7eef482b916b27708e7b6242871af6668994fb775f2065fdb5935")
 

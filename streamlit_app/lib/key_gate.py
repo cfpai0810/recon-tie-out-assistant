@@ -15,7 +15,9 @@
 
 import streamlit as st
 
-from streamlit_app.lib.claude_client import build_client, looks_like_anthropic_key
+from streamlit_app.lib.claude_client import (
+    KEY_PREFIX, build_client, looks_like_anthropic_key,
+)
 from streamlit_app.lib.errors import KEY_LOOKS_COMPLETE, friendly_message
 
 _KEPT = "anthropic_api_key"   # survives page changes; the widget's own state does not
@@ -43,7 +45,7 @@ def render_key_gate():
         key = st.text_input(
             "Anthropic API key",
             type="password",
-            placeholder="sk-ant-...",
+            placeholder=KEY_PREFIX + "...",
             key="byo_api_key",
             on_change=_keep_key,
             help="Held in the server's memory for this session only. Never stored, never logged.",
@@ -79,7 +81,7 @@ def _client_from(key):
     if not looks_like_anthropic_key(key):
         st.warning(
             "That does not look like a complete Anthropic key. It should start "
-            "with sk-ant- and be the full string.")
+            "with {} and be the full string.".format(KEY_PREFIX))
         return None
 
     try:

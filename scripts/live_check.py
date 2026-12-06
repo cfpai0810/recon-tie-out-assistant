@@ -1,0 +1,168 @@
+"""The owner's live check (Step 9, section 7): the app's model path, once,
+on the sample, with the owner's own key.
+
+    python scripts/live_check.py --expect-head <step9 head> --out <results.jsonl>
+
+It drafts an explanation for each of the sample's 8 breaks, as the
+Reconciliation page's Draft explanations does, through src/model_call.py,
+the one function that makes the app's model calls: one call per break.
+
+For each call it writes one JSON line to --out: the model asked for and the
+model served, the stop reason, the effort, the input and output tokens, the
+failure code if any, the figure check's flags on the draft (its explanation
+and its follow-up), and the input files' SHA-256. It writes no key, no
+request id and no model text beyond what the app itself shows (a flag
+quotes the words it flags, as the app's box does). It writes nothing else,
+anywhere: no PDF and no audit line.
+
+Before anything is sent it checks that the clone is on branch step9, at
+the head given, with no change to a tracked file; and that --out is outside
+the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
+read. The client is built for https://api.anthropic.com with no retries,
+whatever ANTHROPIC_BASE_URL says.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+API_URL = "https://api.anthropic.com"
+BRANCH = "step9"
+APP = "P5"
+
+
+def _git(*args) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def head_problems(expected_head: str) -> list[str]:
+    """What stops the check before anything is sent: another branch, another
+    head, or a change to a tracked file."""
+    problems = []
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+    if branch != BRANCH:
+        problems.append("the clone is on {}, not {}".format(branch, BRANCH))
+    head = _git("rev-parse", "HEAD")
+    if head != expected_head:
+        problems.append("the head is {}, not {}".format(head, expected_head))
+    if _git("status", "--porcelain", "--untracked-files=no"):
+        problems.append("a tracked file has changed")
+    return problems
+
+
+def out_problem(out: Path):
+    """The results file must sit outside the clone."""
+    try:
+        out.resolve().relative_to(ROOT)
+    except ValueError:
+        return None
+    return "the results file is inside the clone"
+
+
+def _no_env_file():
+    """The app's command line calls load_dotenv(); here it reads nothing, so
+    the key and every setting come from the environment the launcher set."""
+    import dotenv
+    dotenv.load_dotenv = lambda *args, **kwargs: False
+
+
+def build_client():
+    """The owner's key from the environment only; api.anthropic.com, no retries."""
+    import anthropic
+    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not key:
+        raise SystemExit("ANTHROPIC_API_KEY is not set. Nothing was sent.")
+    return anthropic.Anthropic(api_key=key, base_url=API_URL, max_retries=0)
+
+
+def _call_name(brk) -> str:
+    """The break's type and its references, as the sign-off lists them."""
+    refs = ", ".join(dict.fromkeys(
+        r.reference for r in brk.side_a_records + brk.side_b_records if r.reference))
+    return "{} {}".format(brk.break_type.value, refs).strip()
+
+
+def _line(call, result, code, flags, input_files) -> dict:
+    from src import figures
+    return {
+        "app": APP, "call": call,
+        "model_asked": result.model, "model_served": result.served_by,
+        "stop_reason": result.stop_reason, "effort": result.effort,
+        "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
+        "code": code,
+        "flags": None if flags is None else figures.flag_records(flags),
+        "input_files": input_files,
+    }
+
+
+def run(client, out: Path) -> list[dict]:
+    """Each break's draft, one line per call written to out. Returns the lines."""
+    from config import BANK_STATEMENT_FILE, CASH_BOOK_FILE, TOLERANCE_ABS, TOLERANCE_REL
+    from src import figures
+    from src.model_call import ModelCallFailed, call_model
+    from src.step1_load import load
+    from src.step2_validate import validate
+    from src.step3_match import match
+    from src.step4_classify import classify
+    from src.step5_narrate import SYSTEM_PROMPT, _build_ai_prompt, draft_from
+
+    state = load(str(BANK_STATEMENT_FILE), str(CASH_BOOK_FILE))
+    state = classify(match(validate(state), tolerance=TOLERANCE_ABS,
+                           tolerance_rel=TOLERANCE_REL))
+    a_label, b_label = state.side_a_label, state.side_b_label
+
+    lines = []
+    for brk in state.breaks:
+        result = call_model(client, system=SYSTEM_PROMPT,
+                            user=_build_ai_prompt(brk, a_label, b_label))
+        code, figure_flags = result.code, None
+        if result.ok:
+            try:
+                draft = draft_from(result)
+            except ModelCallFailed as exc:
+                code = exc.code
+            except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+                # The reply arrived but was not the JSON asked for, as narrate() reads it
+                code = "unreadable_reply"
+            else:
+                figure_flags = figures.check_draft(draft, brk, a_label, b_label)
+        lines.append(_line(_call_name(brk), result, code, figure_flags,
+                           state.input_files))
+    with open(out, "a", encoding="utf-8", newline="\n") as fh:
+        for line in lines:
+            fh.write(json.dumps(line) + "\n")
+    return lines
+
+
+def main(argv=None) -> int:
+    args = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    args.add_argument("--expect-head", required=True)
+    args.add_argument("--out", required=True, type=Path)
+    opts = args.parse_args(argv)
+    _no_env_file()
+    problems = head_problems(opts.expect_head)
+    if out_problem(opts.out):
+        problems.append(out_problem(opts.out))
+    if problems:
+        print("[STOP] Nothing was sent: {}.".format("; ".join(problems)))
+        return 2
+    lines = run(build_client(), opts.out)
+    for line in lines:
+        print("[OK] {}: {}, stop reason {}, {} flag(s)".format(
+            line["call"], line["code"] or "a reply",
+            line["stop_reason"], len(line["flags"] or [])))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
