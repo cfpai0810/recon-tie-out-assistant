@@ -9,6 +9,8 @@
 #   - _detect_schema():    detect bank, book, or standard column layout
 #   - _normalise_rows():   row-level parsing with Problem reporting
 #   - load_raw_table():    read a CSV in its native format for display
+#   - Step 9c: the two input files, hashed from their raw bytes, as the
+#     run's input_files (src/lineage.py)
 #
 # Core rule: every parseable row becomes a Record; every unparseable row
 # becomes a reported Problem. Nothing is silently dropped.
@@ -27,6 +29,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from src import lineage
 from src.state import Direction, Record, ReconciliationState
 
 
@@ -377,6 +380,8 @@ def load_raw_table(path: str) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _reconciliation_id(file_a: str, file_b: str) -> str:
+    """A name for the pair of files: the SHA-256 of their two file names,
+    never of their content (the run's input_files hash the content)."""
     combined = f"{Path(file_a).name}|{Path(file_b).name}"
     return hashlib.sha256(combined.encode()).hexdigest()[:12]
 
@@ -413,6 +418,7 @@ def load(file_a: str, file_b: str) -> ReconciliationState:
         side_a_label=Path(file_a).stem.replace("_", " ").title(),
         side_b_label=Path(file_b).stem.replace("_", " ").title(),
         problems=problems,
+        input_files=lineage.input_files([file_a, file_b]),
     )
 
     print(f"  [OK] Side A loaded: {len(side_a)} records from "
