@@ -13,6 +13,8 @@
 9d  the lock files and CI (the network guard and the count are in
     test_guard.py and test_counts.py);
 9e  the README and the How it's built page;
+9g  the live check's text and seconds, and the words that were no longer
+    true;
 and the owner's live check (scripts/live_check.py), run with fakes only.
 
 No test reaches the network or needs a key: a fake client plays the model.
@@ -691,7 +693,10 @@ def _never_built():
 
 
 LIVE_LINE_KEYS = {"app", "call", "model_asked", "model_served", "stop_reason", "effort",
-                  "input_tokens", "output_tokens", "code", "flags", "input_files"}
+                  "input_tokens", "output_tokens", "code", "flags", "input_files",
+                  "text", "seconds"}
+# The key prefix, by its parts, so no file in the branch holds it whole
+KEY_PREFIX = "-".join(("sk", "ant"))
 CALLS = ["amount_mismatch INV-2214",
          "many_to_one_suggestion DEP-0629, RCT-W1, RCT-W2, RCT-W3",
          "reference_mismatch TRF-998812, TRF-5567", "unmatched CHG-Q2",
@@ -699,13 +704,18 @@ CALLS = ["amount_mismatch INV-2214",
          "unmatched INT-JUN"]
 
 
-def _live_check_run(client, tmp_path, monkeypatch):
-    """main() at the expected head with the fake client given: (lines, raw file)."""
+def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
+    """main() at the expected head with the fake client given: (lines, raw file).
+    ticks, when given, are the clock's readings, in turn."""
     import dotenv
+    from types import SimpleNamespace
     monkeypatch.setattr(dotenv, "load_dotenv", dotenv.load_dotenv)
     check = _live_check()
     monkeypatch.setattr(check, "_git", _git_says())
     monkeypatch.setattr(check, "build_client", lambda: client)
+    if ticks is not None:
+        clock = iter(ticks)
+        monkeypatch.setattr(check, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     out = tmp_path / "results.jsonl"
     assert check.main(["--expect-head", "1" * 40, "--out", str(out)]) == 0
     raw = out.read_text(encoding="utf-8")
@@ -769,7 +779,7 @@ class TestLiveCheckGates:
 
 
 class TestLiveCheckLines:
-    def test_one_line_per_break_with_no_key_and_no_text(self, tmp_path, monkeypatch):
+    def test_one_line_per_break_with_its_text_and_no_key(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
         client = BreakClient()
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
@@ -784,8 +794,14 @@ class TestLiveCheckLines:
                 "P5", "claude-sonnet-5-5", fakes.SERVED, "end_turn", "medium",
                 1742, 612, None, [])
             assert line["input_files"] == INPUTS
-        assert "timing or keying" not in raw and "stand-in" not in raw
-        assert "sk-" not in raw and "request_id" not in raw
+            # The draft the page shows for the break: its explanation and
+            # its follow-up
+            assert set(line["text"]) == {"explanation", "follow_up"}
+            assert "timing or keying" in line["text"]["explanation"]
+            assert line["text"]["follow_up"] == "Agree the entry with its source document."
+            assert isinstance(line["seconds"], float) and line["seconds"] >= 0
+        assert "stand-in" not in raw
+        assert KEY_PREFIX not in raw and "request_id" not in raw
 
     def test_a_seeded_error_shows_in_its_line(self, tmp_path, monkeypatch):
         lines, raw = _live_check_run(BreakClient(seeded=True), tmp_path, monkeypatch)
@@ -797,6 +813,8 @@ class TestLiveCheckLines:
         assert {(line["code"], line["flags"] is None) for line in lines} == {
             ("unreadable_reply", True)}
         assert "Not JSON" not in raw
+        # The app shows no draft from it: each line's text is null
+        assert {line["text"] for line in lines} == {None}
 
     @pytest.mark.parametrize("name, outcome, code, shown", OUTCOMES[2:], ids=IDS[2:])
     def test_a_failure_is_one_line_per_break_with_its_code(self, name, outcome, code,
@@ -805,3 +823,69 @@ class TestLiveCheckLines:
         assert len(lines) == 8
         assert {(line["code"], line["flags"] is None) for line in lines} == {(code, True)}
         assert all(line["input_files"] == INPUTS for line in lines)
+        # A failure shows no text: each line's text is null
+        assert {line["text"] for line in lines} == {None}
+        assert raw.count('"text": null') == 8
+
+
+class TestLiveCheck9g:
+    """9g.2: each line gains the draft the app shows for its break (null for
+    a failure) and the call's seconds; no line holds a request id or the key
+    prefix."""
+
+    def test_a_fake_replys_text_is_in_its_line(self, tmp_path, monkeypatch):
+        lines, raw = _live_check_run(fakes.RecordingClient(fakes.reply(
+            [fakes.thinking_block(), fakes.text_block(TEXT)])), tmp_path, monkeypatch)
+        assert [line["text"] for line in lines] == [DRAFT] * 8
+        assert "Stand-in reasoning" not in raw
+
+    def test_the_text_is_the_draft_the_page_shows(self, tmp_path, monkeypatch):
+        # The page's Draft explanations runs narrate(); the lines hold its
+        # drafts, break by break, in the same order
+        from src.step5_narrate import narrate
+        lines, _ = _live_check_run(BreakClient(), tmp_path, monkeypatch)
+        state = narrate(_sample(), BreakClient())
+        assert [line["text"] for line in lines] == [
+            {"explanation": state.drafts[b.stable_break_key].explanation,
+             "follow_up": state.drafts[b.stable_break_key].follow_up}
+            for b in state.breaks]
+
+    def test_seconds_to_one_decimal_place(self, tmp_path, monkeypatch):
+        ticks = []
+        for number in range(8):
+            ticks += [100.0 * number, 100.0 * number + 12.34]
+        lines, raw = _live_check_run(BreakClient(), tmp_path, monkeypatch, ticks=ticks)
+        assert [line["seconds"] for line in lines] == [12.3] * 8
+        assert raw.count('"seconds": 12.3') == 8
+
+    def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):
+        reply = fakes.reply([fakes.text_block(TEXT)])
+        reply._request_id = "req_stand_in_0001"     # as the SDK's reply carries one
+        lines, raw = _live_check_run(fakes.RecordingClient(reply), tmp_path, monkeypatch)
+        assert "req_stand_in_0001" not in raw and "request_id" not in raw
+        assert not any("request" in key for line in lines for key in line)
+
+    def test_the_key_prefix_is_never_in_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
+        lines, raw = _live_check_run(BreakClient(), tmp_path, monkeypatch)
+        assert raw.count(KEY_PREFIX) == 0 and "stand-in" not in raw
+
+
+# =============================================================================
+# 9g.3: the words that were no longer true
+# =============================================================================
+
+def _prose(path):
+    """A page's or README's words with adjacent string literals joined and
+    whitespace collapsed, so a phrase split across source lines is found."""
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"[\"']\s*\n\s*[\"']", "", text)
+    return " ".join(text.split()).lower()
+
+
+class Test9gWords:
+    def test_no_page_or_readme_says_it_does_not_check_the_numbers(self):
+        places = [ROOT / "README.md"] + sorted(APP_DIR.rglob("*.py"))
+        found = [path.relative_to(ROOT).as_posix() for path in places
+                 if "does not check the numbers" in _prose(path)]
+        assert found == []

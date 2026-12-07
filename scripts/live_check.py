@@ -10,10 +10,12 @@ the one function that makes the app's model calls: one call per break.
 For each call it writes one JSON line to --out: the model asked for and the
 model served, the stop reason, the effort, the input and output tokens, the
 failure code if any, the figure check's flags on the draft (its explanation
-and its follow-up), and the input files' SHA-256. It writes no key, no
-request id and no model text beyond what the app itself shows (a flag
-quotes the words it flags, as the app's box does). It writes nothing else,
-anywhere: no PDF and no audit line.
+and its follow-up), the input files' SHA-256, the text (exactly the draft
+the app would show for that break, as {"explanation": ..., "follow_up":
+...}; or null for a failure) and the seconds the call took, to one decimal
+place (Step 9g). It writes no key, no request id and no model text beyond
+what the app itself shows (a flag quotes the words it flags, as the app's
+box does). It writes nothing else, anywhere: no PDF and no audit line.
 
 Before anything is sent it checks that the clone is on branch step9, at
 the head given, with no change to a tracked file; and that --out is outside
@@ -29,6 +31,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -92,7 +95,9 @@ def _call_name(brk) -> str:
     return "{} {}".format(brk.break_type.value, refs).strip()
 
 
-def _line(call, result, code, flags, input_files) -> dict:
+def _line(call, result, code, flags, input_files, text, seconds) -> dict:
+    """One call's line: text is what the app shows for it (None for a
+    failure), seconds the call's elapsed time."""
     from src import figures
     return {
         "app": APP, "call": call,
@@ -102,6 +107,8 @@ def _line(call, result, code, flags, input_files) -> dict:
         "code": code,
         "flags": None if flags is None else figures.flag_records(flags),
         "input_files": input_files,
+        "text": text,
+        "seconds": round(seconds, 1),
     }
 
 
@@ -123,9 +130,11 @@ def run(client, out: Path) -> list[dict]:
 
     lines = []
     for brk in state.breaks:
+        started = time.monotonic()
         result = call_model(client, system=SYSTEM_PROMPT,
                             user=_build_ai_prompt(brk, a_label, b_label))
-        code, figure_flags = result.code, None
+        seconds = time.monotonic() - started
+        code, figure_flags, text = result.code, None, None
         if result.ok:
             try:
                 draft = draft_from(result)
@@ -135,9 +144,11 @@ def run(client, out: Path) -> list[dict]:
                 # The reply arrived but was not the JSON asked for, as narrate() reads it
                 code = "unreadable_reply"
             else:
+                # The draft as shown: its explanation and its follow-up
+                text = {"explanation": draft.explanation, "follow_up": draft.follow_up}
                 figure_flags = figures.check_draft(draft, brk, a_label, b_label)
         lines.append(_line(_call_name(brk), result, code, figure_flags,
-                           state.input_files))
+                           state.input_files, text, seconds))
     with open(out, "a", encoding="utf-8", newline="\n") as fh:
         for line in lines:
             fh.write(json.dumps(line) + "\n")
