@@ -15,6 +15,9 @@
 9e  the README and the How it's built page;
 9g  the live check's text and seconds, and the words that were no longer
     true;
+9h  the cost and time sentence built from the measured run, the sides'
+    short names, and money figures also registered as the prompt writes
+    them;
 and the owner's live check (scripts/live_check.py), run with fakes only.
 
 No test reaches the network or needs a key: a fake client plays the model.
@@ -318,10 +321,14 @@ class Test9aTheModel:
         assert not [c for c in checked if "keying error" in c[0]]
 
     def test_line6_the_app_makes_no_cost_estimate(self):
-        # P5 shows no cost estimate on any page, so there is no rate to set
+        # P5 makes no cost estimate for a run. Since Step 9h its rates are in
+        # config.py, and only lib/cost.py reads them, to build the cost
+        # sentence from the measured run (LIVE_CHECK)
         for path in APP_DIR.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            assert "estimate_cost" not in source and "MODEL_RATES" not in source, path
+            assert "estimate_cost" not in source, path
+            if path != APP_DIR / "lib" / "cost.py":
+                assert "MODEL_RATES" not in source, path
 
 
 # =============================================================================
@@ -448,7 +455,8 @@ class Test9bTheCheck:
         assert not names & set(figures.SHORT_WORDS)
         assert figures.SHORT_WORDS == ("a", "an", "as", "at", "by", "in", "is", "it", "of",
                                        "on", "or", "the", "to")
-        assert names == {"bank statement", "cash book", "difference"}
+        # Step 9h: the sides' short names too
+        assert names == {"bank statement", "cash book", "difference", "bank", "book"}
 
     def test_a_short_word_name_is_never_a_figure(self):
         from src import figures
@@ -889,3 +897,285 @@ class Test9gWords:
         found = [path.relative_to(ROOT).as_posix() for path in places
                  if "does not check the numbers" in _prose(path)]
         assert found == []
+
+
+# =============================================================================
+# 9h.1: claims from the measured run, never typed by hand
+# =============================================================================
+
+# The owner's live check, as the verdict's section 2 table gives it: all
+# eight drafts, summed
+LIVE_CHECK = {"date": "7 December 2026", "model": "claude-sonnet-5-5",
+              "input_tokens": 2073, "output_tokens": 2289, "seconds": 24.0}
+LIVE_SENTENCE = ("On the sample, a run of all eight drafts on 7 December 2026 used "
+                 "2,073 input and 2,289 output tokens (thinking included), about "
+                 "2.7 US cents at claude-sonnet-5-5's rates, and the model took "
+                 "24.0 seconds.")
+WHAT = "a run of all eight drafts"
+# A cost or time figure: US cents, a sub-unit amount of money, or seconds
+COST_OR_TIME = re.compile(r"US cents|\d\s*cents?\b|(?:EUR|USD|US\$|\$|\u20ac)\s?0\.\d|"
+                          r"\d+(?:\.\d+)?\s*seconds?\b", re.IGNORECASE)
+
+
+def _rebuilt(entry, what="a run"):
+    """The cost and time sentence, rebuilt here from a live check's entry and
+    config.py's rates: the cents exact in Decimal, rounded half up to one
+    decimal place; the seconds as measured, to one decimal place."""
+    from decimal import ROUND_HALF_UP, Decimal
+    from config import MODEL_RATES_USD_PER_MTOK
+    rate_in, rate_out = MODEL_RATES_USD_PER_MTOK[entry["model"]]
+    cents = ((Decimal(entry["input_tokens"]) * Decimal(str(rate_in))
+              + Decimal(entry["output_tokens"]) * Decimal(str(rate_out)))
+             / Decimal(10000)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return ("On the sample, {} on {} used {:,} input and {:,} output tokens "
+            "(thinking included), about {} US cents at {}'s rates, and the model "
+            "took {:.1f} seconds.".format(what, entry["date"], entry["input_tokens"],
+                                          entry["output_tokens"], cents, entry["model"],
+                                          entry["seconds"]))
+
+
+def _source(path):
+    """A page's or README's text with adjacent string literals joined and
+    whitespace collapsed, case kept."""
+    text = re.sub(r"[\"']\s*\n\s*[\"']", "", path.read_text(encoding="utf-8"))
+    return " ".join(text.split())
+
+
+def _no_other_cost_or_time_figure(built, rendered):
+    """Every page's source and the README hold no cost or time figure but the
+    built sentences (lib/cost.py is the builder itself), and neither does
+    the rendered text given."""
+    # The scan finds the kinds of line Step 9 typed by hand
+    for typed in ("costs about 1.9 US cents", "costs about 2 US cents",
+                  "Approximately EUR 0.02.", "Under 15 seconds."):
+        assert COST_OR_TIME.search(typed), typed
+    places = [ROOT / "README.md"] + [path for path in sorted(APP_DIR.rglob("*.py"))
+                                     if path != APP_DIR / "lib" / "cost.py"]
+    found = {}
+    for path in places:
+        said = _source(path)
+        if path.name == "README.md":
+            # A README is static, so a built sentence there is text (P1's test
+            # holds it to the sentence built now). A page builds its sentence,
+            # so a copy typed on a page is found.
+            for sentence in built:
+                said = said.replace(sentence, "")
+        hits = COST_OR_TIME.findall(said)
+        if hits:
+            found[path.relative_to(ROOT).as_posix()] = hits
+    assert found == {}
+    for value in rendered:
+        for sentence in built:
+            value = value.replace(sentence, "")
+        assert not COST_OR_TIME.search(value), value
+
+
+def _home_markdown():
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(APP_DIR / "Home.py"), default_timeout=180).run()
+    assert not at.exception
+    return [m.value for m in at.markdown]
+
+
+def _own_data_markdown():
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(APP_DIR / "views" / "3_Your_Own_Data.py"),
+                           default_timeout=180).run()
+    assert not at.exception
+    return [m.value for m in at.markdown]
+
+
+class Test9hClaimsFromTheMeasuredRun:
+    def test_live_check_is_the_measured_run(self):
+        import config
+        assert config.LIVE_CHECK == LIVE_CHECK
+        # The rates the cost is built at, as the README and How it's built give them
+        assert config.MODEL_RATES_USD_PER_MTOK == {"claude-sonnet-5-5": (2.00, 10.00)}
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        assert ("gives `claude-sonnet-5-5` at USD 2 per million input tokens and "
+                "USD 10 per million output tokens") in readme
+
+    def test_the_sentence_is_rebuilt_from_live_check_and_the_rates(self):
+        import config
+        from streamlit_app.lib.cost import live_check_cents, live_check_sentence
+        assert str(live_check_cents(config.LIVE_CHECK)) == "2.7"
+        assert live_check_sentence(config.LIVE_CHECK, WHAT) == _rebuilt(config.LIVE_CHECK, WHAT)
+        assert _rebuilt(config.LIVE_CHECK, WHAT) == LIVE_SENTENCE
+
+    def test_the_cents_round_half_up_at_one_place(self):
+        """The rule in all five apps: the cents exact in Decimal, then half up
+        to one decimal place. 1,250 input tokens at USD 2 per million are
+        exactly 0.25 US cents: half up gives 0.3, half to even would give 0.2."""
+        from decimal import Decimal
+        import config
+        from streamlit_app.lib.cost import live_check_cents, live_check_sentence
+        half = dict(config.LIVE_CHECK, input_tokens=1250, output_tokens=0)
+        assert live_check_cents(half) == Decimal("0.3")
+        assert live_check_cents(dict(half, input_tokens=1249)) == Decimal("0.2")
+        assert "about 0.3 US cents" in live_check_sentence(half)
+        assert live_check_sentence(half) == _rebuilt(half)
+
+    def test_the_home_and_own_data_pages_give_the_built_sentence(self):
+        import config
+        built = _rebuilt(config.LIVE_CHECK, WHAT)
+        home = [v for v in _home_markdown() if built in v]
+        assert home == ["What it costs. Each run makes one call to Claude Sonnet per "
+                        "break, eight calls on the sample data. " + built + " The app "
+                        "itself does not record token counts."]
+        own = [v for v in _own_data_markdown() if built in v]
+        assert own == ["The matching and reconciliation need no key. Only the AI "
+                       "explanations require one. Each run makes one call to Claude "
+                       "Sonnet per break, eight calls on the sample data. " + built
+                       + " The app itself does not record token counts."]
+
+    def test_no_other_cost_or_time_figure_on_a_page_or_in_the_readme(self):
+        import config
+        built = _rebuilt(config.LIVE_CHECK, WHAT)
+        _no_other_cost_or_time_figure([built], _home_markdown() + _own_data_markdown())
+        for page in (APP_DIR / "Home.py", APP_DIR / "views" / "3_Your_Own_Data.py"):
+            assert "2 US cents" not in _source(page)
+
+
+# =============================================================================
+# 9h.3: the sides go by their short names too
+# =============================================================================
+
+# The live drafts (P5.jsonl, 7 December 2026), exactly
+LIVE_INV_2214 = {
+    "explanation": (
+        "The bank statement and the cash book both show a payment against "
+        "INV-2214 on 2026-06-20, but the amounts differ: the bank cleared "
+        "-819.00 while the cash book recorded -891.00. The two figures use the "
+        "same digits in a different order, which strongly suggests a "
+        "transposition error made when the payment was keyed into the cash book"
+        " (or, less likely, when the bank instruction was prepared). The "
+        "difference of 72.00 is also consistent with this kind of digit swap. "
+        "The payee is shown as FPO on the bank side and Thornton Bakery Ltd in "
+        "the cash book, which is probably just a difference in how the payment "
+        "reference is labelled, but it should be confirmed that both entries "
+        "relate to the same payment."),
+    "follow_up": (
+        "Check the original INV-2214 invoice and the payment instruction to "
+        "confirm the correct amount, then correct the cash book entry (or "
+        "contact Thornton Bakery Ltd and the bank if the wrong amount was "
+        "actually paid) so both sides agree."),
+}
+LIVE_CHG_Q2_FOLLOW_UP = (
+    "Confirm the CHG-Q2 charge against the bank's fee schedule or notice, "
+    "then post a bank charges expense entry in the cash book for -30.00 "
+    "dated 2026-06-03 so the item matches.")
+INV_2214_SENTENCE = "the bank cleared -819.00 while the cash book recorded -891.00"
+
+
+def _break_with(state, reference):
+    (brk,) = [b for b in state.breaks if reference in
+              [r.reference for r in b.side_a_records + b.side_b_records]]
+    return brk
+
+
+def _checked(text, brk, state):
+    from src import figures
+    run = figures.build(brk, state.side_a_label, state.side_b_label)
+    return [(f.kind, f.text, f.figure) for f in figures.check(text, run)]
+
+
+class Test9hTheSidesShortNames:
+    def test_the_short_names(self):
+        from src.figures import SHORT_WORDS, side_names
+        assert side_names("Bank Statement") == ("Bank Statement", "bank")
+        assert side_names("Cash Book") == ("Cash Book", "book")
+        assert side_names("cash  book") == ("cash book", "book")
+        # A side with another label goes by its label only
+        assert side_names("Ledger Export") == ("Ledger Export",)
+        assert "bank" not in SHORT_WORDS and "book" not in SHORT_WORDS
+
+    def test_each_sides_figures_carry_its_short_name(self):
+        from decimal import Decimal
+        from src import figures
+        state = _sample()
+        assert (state.side_a_label, state.side_b_label) == ("Bank Statement", "Cash Book")
+        run = figures.build(_inv_2214(state), state.side_a_label, state.side_b_label)
+        values = {}
+        for f in run.figures:
+            values.setdefault(f.name, set()).add(f.value)
+        assert values["bank"] == values["Bank Statement"]
+        assert values["book"] == values["Cash Book"]
+        assert Decimal("-819.00") in values["bank"] and Decimal("-891.00") in values["book"]
+
+    def test_the_inv_2214_sentence_gives_no_flag(self):
+        state = _sample()
+        brk = _inv_2214(state)
+        assert INV_2214_SENTENCE in LIVE_INV_2214["explanation"]
+        assert _checked(INV_2214_SENTENCE, brk, state) == []
+        # The whole live sentence, and the whole live draft
+        sentence = LIVE_INV_2214["explanation"].split(". ")[0] + "."
+        assert sentence.endswith(INV_2214_SENTENCE + ".")
+        assert _checked(sentence, brk, state) == []
+        from src.state import Draft
+        assert _flags(Draft(LIVE_INV_2214["explanation"], LIVE_INV_2214["follow_up"],
+                            "model"), brk, state) == []
+
+    def test_without_the_short_names_the_live_sentence_is_flagged(self, monkeypatch):
+        from src import figures
+        state = _sample()
+        brk = _inv_2214(state)
+        sentence = LIVE_INV_2214["explanation"].split(". ")[0] + "."
+        monkeypatch.setattr(figures, "SIDE_SHORT_NAMES", {})
+        assert _checked(sentence, brk, state) == [("numeric", "-819.00", "Cash Book")]
+
+    def test_chg_q2s_follow_up_keeps_its_proposed_entry(self):
+        from src.state import Draft
+        state = _sample()
+        brk = _break_with(state, "CHG-Q2")
+        # A proposed entry the model wrote: a known limit, still flagged
+        assert _checked(LIVE_CHG_Q2_FOLLOW_UP, brk, state) == [
+            ("numeric", "-30.00", "Cash Book")]
+        assert _flags(Draft("", LIVE_CHG_Q2_FOLLOW_UP, "model"), brk, state) == [
+            ("numeric", "-30.00", "Cash Book")]
+
+    def test_the_template_drafts_flags_do_not_change(self):
+        from src.step5_narrate import _templated_draft
+        state = _sample()
+        found = [flag for brk in state.breaks for flag in _flags(
+            _templated_draft(brk, state.side_a_label, state.side_b_label), brk, state)]
+        assert found == EXAMPLE_FLAGS
+
+
+# =============================================================================
+# 9h.2: figures as the prompt writes them
+# =============================================================================
+
+class Test9hFiguresAsThePromptWritesThem:
+    def test_the_prompt_writes_two_places_half_to_even(self):
+        from decimal import Decimal
+        from src.step5_narrate import _build_ai_prompt
+        assert "{:,.2f}".format(Decimal("10.125")) == "10.12"
+        assert "{:,.2f}".format(Decimal("-819.00")) == "-819.00"
+        state = _sample()
+        brk = _inv_2214(state)
+        brk.side_a_amount = Decimal("-819.125")
+        prompt = _build_ai_prompt(brk, state.side_a_label, state.side_b_label)
+        assert re.search(r"Side A \(Bank Statement\) amount: -819\.12(?![\d.])", prompt)
+        assert "-819.13" not in prompt
+
+    def test_only_an_exact_half_adds_a_figure(self):
+        from decimal import Decimal
+        from src.checks import COUNT, MONEY
+        from src.figures import PROMPT_MONEY_FORMAT, _values
+        assert PROMPT_MONEY_FORMAT == ".2f"
+        assert _values(Decimal("10.125"), MONEY) == (Decimal("10.125"), Decimal("10.12"))
+        assert _values(Decimal("-10.125"), MONEY) == (Decimal("-10.125"), Decimal("-10.12"))
+        assert _values(Decimal("10.135"), MONEY) == (Decimal("10.135"),)
+        # The sample's amounts are two places, so nothing is added for them
+        assert _values(Decimal("-819.00"), MONEY) == (Decimal("-819.00"),)
+        assert _values(3, COUNT) == (Decimal("3"),)
+
+    def test_a_figure_written_as_the_prompt_writes_it_gives_no_flag(self):
+        from decimal import Decimal
+        from src import figures
+        state = _sample()
+        brk = _inv_2214(state)
+        brk.side_a_amount = Decimal("-819.125")
+        run = figures.build(brk, state.side_a_label, state.side_b_label)
+        assert figures.check("The bank shows -819.12.", run) == []
+        assert figures.check("The bank shows -819.13.", run) == []

@@ -12,6 +12,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from streamlit_app.lib.theme import header_html, inject_css
+from streamlit_app.lib.cost import live_check_sentence
+from config import LIVE_CHECK
 
 st.markdown(inject_css(), unsafe_allow_html=True)
 
@@ -158,10 +160,10 @@ st.markdown("---")
 st.markdown("#### What the AI key costs")
 st.write(
     "The matching and reconciliation need no key. Only the AI "
-    "explanations require one. Each run makes one short call to Claude "
-    "Sonnet per break, eight calls on the sample data. At current Sonnet "
-    "rates, a run on the sample data costs about 2 US cents. That is an "
-    "estimate: the app does not record token counts.")
+    "explanations require one. Each run makes one call to Claude Sonnet "
+    "per break, eight calls on the sample data. "
+    + live_check_sentence(LIVE_CHECK, "a run of all eight drafts")
+    + " The app itself does not record token counts.")
 
 st.markdown("---")
 

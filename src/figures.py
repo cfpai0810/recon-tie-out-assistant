@@ -12,9 +12,11 @@
 # the break table give it (signed, and as a size); each record's amount on
 # that side; the number of records on each side; and the difference, side A
 # less side B (signed, and as a size). A side's figures carry the side's
-# label ("Bank Statement", "Cash Book"), as the drafts name the sides; the
-# difference carries the name "difference". No name is an ordinary short
-# word.
+# label ("Bank Statement", "Cash Book"), as the drafts name the sides, and
+# its short name too (Step 9h): "bank" for the bank statement side and
+# "book" for the cash book side, as a draft also says "the bank cleared".
+# The difference carries the name "difference". No name is an ordinary
+# short word.
 #
 # The labels are the break's references, dates and descriptions, the
 # entity's name and the period's name. They are masked before the check
@@ -29,7 +31,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from config import CURRENCY_CODE, ENTITY_NAME, PERIOD_NAME
@@ -44,6 +46,18 @@ SHORT_WORDS = ("a", "an", "as", "at", "by", "in", "is", "it", "of", "on", "or",
 
 DIFFERENCE = "difference"
 
+# Each side's short name, by its label (Step 9h). A side whose label is
+# not here goes by its label only.
+SIDE_SHORT_NAMES = {"bank statement": "bank", "cash book": "book"}
+
+# A money figure as the prompt writes it (Step 9h). The prompt gives each
+# amount with Python's own formatting ("{:,.2f}" in src/step5_narrate.py),
+# which rounds half to even; the check rounds a figure half up at the
+# precision written. The two differ only at an exact half (10.125 is
+# written "10.12"), so there a money figure is also registered at the
+# value the prompt shows. The check itself is unchanged.
+PROMPT_MONEY_FORMAT = ".2f"
+
 NOTHING_TO_FLAG = "The figure check found nothing to flag."
 BOX_TITLE = "Figures and words to check"
 
@@ -56,6 +70,26 @@ class BreakFigures:
     currency: str = CURRENCY_CODE
 
 
+def side_names(label) -> tuple:
+    """The names a side's figures go by: its label, then its short name."""
+    label = " ".join(str(label or "").split())
+    short = SIDE_SHORT_NAMES.get(label.lower())
+    return tuple(name for name in (label, short) if name)
+
+
+def _values(value, unit):
+    """The values a figure is registered at: its own; for money, also the
+    value the prompt writes it at, where the check's own rounding of the
+    first would not give that value."""
+    own = Decimal(str(value))
+    if unit != MONEY:
+        return (own,)
+    shown = Decimal(format(own, PROMPT_MONEY_FORMAT))
+    if own.quantize(shown, rounding=ROUND_HALF_UP) == shown:
+        return (own,)
+    return (own, shown)
+
+
 class _Builder:
     def __init__(self):
         self.figures: list[Figure] = []
@@ -65,10 +99,11 @@ class _Builder:
         name = " ".join(str(name or "").split())
         if not name or name.lower() in SHORT_WORDS or value is None:
             return
-        figure = Figure(name, Decimal(str(value)), unit)
-        if figure not in self._seen:
-            self._seen.add(figure)
-            self.figures.append(figure)
+        for number in _values(value, unit):
+            figure = Figure(name, number, unit)
+            if figure not in self._seen:
+                self._seen.add(figure)
+                self.figures.append(figure)
 
     def amount(self, name, value):
         """An amount, signed and as a size."""
@@ -83,10 +118,12 @@ def build(brk, side_a_label, side_b_label) -> BreakFigures:
     for label, amount, records in (
             (side_a_label, brk.side_a_amount, brk.side_a_records),
             (side_b_label, brk.side_b_amount, brk.side_b_records)):
-        b.amount(label, amount)
-        b.add(label, len(records), COUNT)
+        for name in side_names(label):
+            b.amount(name, amount)
+            b.add(name, len(records), COUNT)
+            for r in records:
+                b.amount(name, r.signed_amount)
         for r in records:
-            b.amount(label, r.signed_amount)
             labels.extend([r.reference, str(r.date), r.description])
     b.amount(DIFFERENCE, brk.difference)
     labels.extend([ENTITY_NAME, PERIOD_NAME])

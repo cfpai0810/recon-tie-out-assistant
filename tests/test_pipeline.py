@@ -2717,7 +2717,11 @@ class TestStep5aLook:
         explainer = main[start + 5]
         assert explainer.label == "Using your own API key"
         assert explainer.proto.expanded is False
-        assert any("costs about 2 US cents" in m.value for m in explainer.markdown)
+        # Step 9h: its cost figures are the sentence built from the measured run
+        from config import LIVE_CHECK
+        from streamlit_app.lib.cost import live_check_sentence
+        assert any(live_check_sentence(LIVE_CHECK, "a run of all eight drafts")
+                   in m.value for m in explainer.markdown)
         assert type(main[-2]).__name__ == "Divider"
         assert main[-1].value == ("Sample data only: Valencia Operations is a fictional "
                                   "company. All figures are illustrative.")

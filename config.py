@@ -54,3 +54,25 @@ CURRENCY_CODE = "EUR"
 MODEL = "claude-sonnet-5-5"
 EFFORT = "medium"
 MAX_TOKENS = 16000
+
+# USD per million tokens, (input, output), read on 6 December 2026 from
+# Anthropic's pricing page, as the README and the How it's built page give
+# them. The cost sentence below is built at these rates (Step 9h); they
+# are an estimate input, not a bill.
+MODEL_RATES_USD_PER_MTOK = {
+    "claude-sonnet-5-5": (2.00, 10.00),
+}
+
+# The owner's live check (Step 9h): what one run of all eight drafts on the
+# sample measured on 7 December 2026 (eight calls, one per break, summed),
+# served by claude-sonnet-5-5 at effort medium, from the live check's
+# results file. The output tokens include the thinking. Every cost or time
+# sentence on a page is built from it and the rates above
+# (streamlit_app/lib/cost.py); none is typed by hand.
+LIVE_CHECK = {
+    "date": "7 December 2026",
+    "model": "claude-sonnet-5-5",
+    "input_tokens": 2073,
+    "output_tokens": 2289,
+    "seconds": 24.0,
+}

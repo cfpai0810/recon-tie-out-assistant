@@ -18,6 +18,8 @@ if str(ROOT) not in sys.path:
 
 from streamlit_app.lib.theme import header_html, inject_css
 from streamlit_app.lib.key_gate import render_key_gate
+from streamlit_app.lib.cost import live_check_sentence
+from config import LIVE_CHECK
 
 # The view files live in a folder NOT named "pages", so Streamlit's automatic
 # pages/ navigation never triggers and st.navigation() below is the sole nav
@@ -107,12 +109,10 @@ def _home_page():
             "shown once, so copy it when it is created. Paste it into the "
             "sidebar here to enable AI explanations.")
         st.write(
-            "What it costs. Each run makes one short call to Claude Sonnet "
-            "per break, eight calls on the sample data. At Sonnet's current "
-            "rate of about three US dollars per million input tokens and "
-            "fifteen per million output tokens, a run on the sample data "
-            "costs about 2 US cents. That is an estimate: the app does not "
-            "record token counts.")
+            "What it costs. Each run makes one call to Claude Sonnet per "
+            "break, eight calls on the sample data. "
+            + live_check_sentence(LIVE_CHECK, "a run of all eight drafts")
+            + " The app itself does not record token counts.")
         st.caption(
             "Your key is used only for your session and is not stored by "
             "this site. On the web the data stays sample-only; to work on "
