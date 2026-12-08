@@ -1,6 +1,8 @@
 """Step 10 on Project 5, line by line (the brief's section 6).
 
-10a  no new arithmetic: the rule in the system prompt, and nothing else.
+10a  no new arithmetic: the rule in the system prompt, and nothing else;
+10c  Step 9's carried items: each side's and each record's amount registered
+     with its sign only, the difference with both; the exact-half sentence.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -83,6 +85,88 @@ class Test10aTheFigureList:
         found = [flag for brk in state.breaks for flag in _flags(
             _templated_draft(brk, state.side_a_label, state.side_b_label), brk, state)]
         assert found == EXAMPLE_FLAGS == []
+
+
+# =============================================================================
+# 10c: carried items
+# =============================================================================
+
+class Test10cTheSigns:
+    def test_line11_a_written_plus_on_a_payment_is_flagged(self):
+        state = _sample()
+        brk = _inv_2214(state)
+        assert _checked("the bank cleared +819.00", brk, state) == [
+            ("numeric", "+819.00", "bank")]
+
+    @pytest.mark.parametrize("written", ["819.00", "-819.00"])
+    def test_line11_an_unsigned_or_minus_amount_passes(self, written):
+        state = _sample()
+        brk = _inv_2214(state)
+        assert _checked("the bank cleared {}".format(written), brk, state) == []
+
+    def test_line11_a_record_is_signed_only_too(self):
+        state = _sample()
+        brk = _break_with(state, "CHG-Q2")
+        assert _checked("The bank charged 30.00.", brk, state) == []
+        assert _checked("The bank charged -30.00.", brk, state) == []
+        assert _checked("The bank charged +30.00.", brk, state) == [
+            ("numeric", "+30.00", "bank")]
+
+    @pytest.mark.parametrize("reference, written", [
+        ("CHG-Q2", "-30.00"), ("CHG-Q2", "+30.00"), ("CHG-Q2", "30.00"),
+        ("INV-2214", "72.00"), ("INV-2214", "+72.00")])
+    def test_line11_the_difference_keeps_both_registrations(self, reference, written):
+        """The difference is registered signed and as a size, as at 9h: a
+        negative difference passes with either sign."""
+        state = _sample()
+        brk = _break_with(state, reference)
+        assert _checked("The difference is {}.".format(written), brk, state) == []
+
+    def test_line11_a_positive_difference_written_negative_is_flagged(self):
+        state = _sample()
+        assert _checked("The difference is -72.00.", _inv_2214(state), state) == [
+            ("numeric", "-72.00", "difference")]
+
+    def test_line11_each_amount_is_registered_with_its_sign_only(self):
+        from decimal import Decimal
+        from src import figures
+        state = _sample()
+        brk = _inv_2214(state)
+        run = figures.build(brk, state.side_a_label, state.side_b_label)
+        values = {}
+        for f in run.figures:
+            values.setdefault(f.name, set()).add(f.value)
+        assert values["Bank Statement"] == values["bank"] == {Decimal("-819.00"), Decimal("1")}
+        assert values["Cash Book"] == values["book"] == {Decimal("-891.00"), Decimal("1")}
+        assert values["difference"] == {Decimal("72.00")}
+        chg = _break_with(state, "CHG-Q2")
+        run = figures.build(chg, state.side_a_label, state.side_b_label)
+        assert {f.value for f in run.figures if f.name == "difference"} == {
+            Decimal("-30.00"), Decimal("30.00")}
+        assert {f.value for f in run.figures if f.name == "bank"} == {
+            Decimal("-30.00"), Decimal("1")}
+
+    def test_line11_the_7_december_drafts_replayed(self):
+        from src.state import Draft
+        state = _sample()
+        inv = _inv_2214(state)
+        assert _checked(INV_2214_SENTENCE, inv, state) == []
+        assert _flags(Draft(LIVE_INV_2214["explanation"], LIVE_INV_2214["follow_up"],
+                            "model"), inv, state) == []
+        chg = _break_with(state, "CHG-Q2")
+        assert _flags(Draft("", LIVE_CHG_Q2_FOLLOW_UP, "model"), chg, state) == [
+            ("numeric", "-30.00", "Cash Book")]
+
+
+class Test10cCarriedItems:
+    def test_line12_the_exact_half_sentence(self):
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        assert readme.count(HALF) == 1
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file(str(ROOT / "streamlit_app" / "views" / "4_How_Its_Built.py"),
+                               default_timeout=180).run()
+        assert not at.exception
+        assert [m.value for m in at.markdown].count("- " + HALF) == 1
 
 
 # =============================================================================

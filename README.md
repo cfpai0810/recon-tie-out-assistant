@@ -297,6 +297,9 @@ Its limits, each in one sentence:
 - The check knows budget, last year and forecast as comparators, and a
   reconciliation has none of them, so a draft's direction words are not
   checked; its numbers are.
+- A figure that falls exactly on a half is also accepted as the prompt rounds
+  it, so at that half a written value with more places than the prompt shows
+  can pass.
 
 ---
 

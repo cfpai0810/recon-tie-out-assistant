@@ -9,9 +9,12 @@
 #
 # This module builds those figures for one break, from the break the engine
 # found, never from the draft's text: each side's amount, as the prompt and
-# the break table give it (signed, and as a size); each record's amount on
-# that side; the number of records on each side; and the difference, side A
-# less side B (signed, and as a size). A side's figures carry the side's
+# the break table give it, and each record's amount on that side, each with
+# its sign only (Step 10c): the check reads an unsigned amount by its size,
+# so "819.00" and "-819.00" both pass for -819.00, and "+819.00" is flagged;
+# the number of records on each side; and the difference, side A less side
+# B, signed and as a size, as before, so a negative difference passes
+# written with either sign. A side's figures carry the side's
 # label ("Bank Statement", "Cash Book"), as the drafts name the sides, and
 # its short name too (Step 9h): "bank" for the bank statement side and
 # "book" for the cash book side, as a draft also says "the bank cleared".
@@ -119,10 +122,10 @@ def build(brk, side_a_label, side_b_label) -> BreakFigures:
             (side_a_label, brk.side_a_amount, brk.side_a_records),
             (side_b_label, brk.side_b_amount, brk.side_b_records)):
         for name in side_names(label):
-            b.amount(name, amount)
+            b.add(name, amount)
             b.add(name, len(records), COUNT)
             for r in records:
-                b.amount(name, r.signed_amount)
+                b.add(name, r.signed_amount)
         for r in records:
             labels.extend([r.reference, str(r.date), r.description])
     b.amount(DIFFERENCE, brk.difference)
