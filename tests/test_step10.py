@@ -2,7 +2,8 @@
 
 10a  no new arithmetic: the rule in the system prompt, and nothing else;
 10c  Step 9's carried items: each side's and each record's amount registered
-     with its sign only, the difference with both; the exact-half sentence.
+     with its sign only, the difference with both; the exact-half sentence;
+10d  the live check on the new prompt, on the step10 branch.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -167,6 +168,25 @@ class Test10cCarriedItems:
                                default_timeout=180).run()
         assert not at.exception
         assert [m.value for m in at.markdown].count("- " + HALF) == 1
+
+
+# =============================================================================
+# 10d: the live check, prepared
+# =============================================================================
+
+class Test10dTheLiveCheck:
+    def test_line16_the_new_prompt(self, tmp_path, monkeypatch):
+        client = BreakClient()
+        lines, _ = _live_check_run(client, tmp_path, monkeypatch)
+        assert [line["call"] for line in lines] == CALLS
+        assert all(line["flags"] == [] for line in lines)
+        assert [request["system"] for request in client.requests] == [SYSTEM] * 8
+        assert client.requests[0]["messages"][0]["content"].startswith(INV_2214_PROMPT)
+
+    def test_line16_the_branch_is_step10(self):
+        assert _live_check().BRANCH == "step10"
+        source = (ROOT / "scripts" / "live_check.py").read_text(encoding="utf-8")
+        assert "step9 head" not in source and "branch step9" not in source
 
 
 # =============================================================================

@@ -1,11 +1,12 @@
-"""The owner's live check (Step 9, section 7): the app's model path, once,
-on the sample, with the owner's own key.
+"""The owner's live check (Step 9, section 7; Step 10d): the app's model
+path, once, on the sample, with the owner's own key.
 
-    python scripts/live_check.py --expect-head <step9 head> --out <results.jsonl>
+    python scripts/live_check.py --expect-head <step10 head> --out <results.jsonl>
 
 It drafts an explanation for each of the sample's 8 breaks, as the
 Reconciliation page's Draft explanations does, through src/model_call.py,
-the one function that makes the app's model calls: one call per break.
+the one function that makes the app's model calls: one call per break. The
+system prompt is Step 10a's: it holds the rule against new arithmetic.
 
 For each call it writes one JSON line to --out: the model asked for and the
 model served, the stop reason, the effort, the input and output tokens, the
@@ -17,7 +18,7 @@ place (Step 9g). It writes no key, no request id and no model text beyond
 what the app itself shows (a flag quotes the words it flags, as the app's
 box does). It writes nothing else, anywhere: no PDF and no audit line.
 
-Before anything is sent it checks that the clone is on branch step9, at
+Before anything is sent it checks that the clone is on branch step10, at
 the head given, with no change to a tracked file; and that --out is outside
 the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
 read. The client is built for https://api.anthropic.com with no retries,
@@ -39,7 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 API_URL = "https://api.anthropic.com"
-BRANCH = "step9"
+BRANCH = "step10"
 APP = "P5"
 
 
