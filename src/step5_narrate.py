@@ -26,9 +26,15 @@ from src.model_call import (  # noqa: F401  (failure_code: lib/errors.py takes i
 )
 from src.state import Break, BreakType, Draft, ReconciliationState
 
-# The system prompt: who the model is. The break and what to write are the
-# user prompt (_build_ai_prompt), as the page shows it.
-SYSTEM_PROMPT = "You are a bank reconciliation assistant."
+# The rule every system prompt gains (Step 10a), word for word, once
+NO_NEW_ARITHMETIC = (
+    "Use only the figures given. Do not work out any new figure: no totals, "
+    "shares, averages, differences, growth rates or what-ifs of your own. If a "
+    "figure you want is not given, make the point without a number.")
+
+# The system prompt: who the model is, and the rule (Step 10a). The break and
+# what to write are the user prompt (_build_ai_prompt), as the page shows it.
+SYSTEM_PROMPT = "You are a bank reconciliation assistant.\n\n" + NO_NEW_ARITHMETIC
 
 
 _TEMPLATES = {
