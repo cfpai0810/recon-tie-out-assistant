@@ -63,16 +63,16 @@ MODEL_RATES_USD_PER_MTOK = {
     "claude-sonnet-5-5": (2.00, 10.00),
 }
 
-# The owner's live check (Step 9h): what one run of all eight drafts on the
-# sample measured on 7 December 2026 (eight calls, one per break, summed),
-# served by claude-sonnet-5-5 at effort medium, from the live check's
-# results file. The output tokens include the thinking. Every cost or time
-# sentence on a page is built from it and the rates above
+# The owner's live check (Steps 9h and 10e): what one run of all eight drafts
+# on the sample measured on 13 December 2026 (eight calls, one per break,
+# summed), served by claude-sonnet-5-5 at effort medium, from the live
+# check's results file. The output tokens include the thinking. Every cost
+# or time sentence on a page is built from it and the rates above
 # (streamlit_app/lib/cost.py); none is typed by hand.
 LIVE_CHECK = {
-    "date": "7 December 2026",
+    "date": "13 December 2026",
     "model": "claude-sonnet-5-5",
-    "input_tokens": 2073,
-    "output_tokens": 2289,
-    "seconds": 24.0,
+    "input_tokens": 2577,
+    "output_tokens": 2259,
+    "seconds": 19.4,
 }
