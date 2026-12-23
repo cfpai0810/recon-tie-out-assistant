@@ -5,8 +5,17 @@
 # section (the rule in src/signoff.py, after Project 6), and the
 # reconciliation-report PDF download. All deterministic matching and
 # resolution controls from Phase C remain unchanged.
+#
+# Step 11: the reviewer's note, one per break (the rule in src/review_note.py).
+# Under each open break's explanation and follow-up, a note puts the
+# reviewer's context on the record, under the name in the Sign-off section; a
+# resolved break shows its note in the Resolved list. The notes belong to the
+# reconciliation they were written for (its tolerances and its set of drafts),
+# are part of what is signed, never clear a flag, and are read only once the
+# result is signed.
 # =============================================================================
 
+import copy
 import hashlib
 import html as _html
 import json
@@ -30,6 +39,7 @@ from streamlit_app.lib.key_gate import render_key_gate
 from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import record_run
 from streamlit_app.lib.figure_box import figure_box_html
+from streamlit_app.lib.note_box import note_html
 from config import (
     BANK_STATEMENT_FILE, CASH_BOOK_FILE, ENTITY_NAME, TOLERANCE_ABS,
     TOLERANCE_REL, DATA_DIR,
@@ -46,6 +56,9 @@ from src.step5_narrate import narrate, _build_ai_prompt, _templated_draft
 from src.step7_record import build_pdf_bytes, result_text
 from src import figures, lineage
 from src.signoff import SCOPE_NOTE, WORD_HELP, WORD_LABEL, SignOff, sign_off
+from src.review_note import (
+    NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL, add_note,
+)
 from src.state import Break, BreakType, MatchType, ResolutionType, Resolution
 
 
@@ -437,6 +450,17 @@ _REVIEWER_KEY = "p5_reviewer"
 _SIGN_KEY = "p5_sign"
 _REFUSAL_KEY = "p5_signoff_refusal"
 
+# The reviewer's notes (Step 11), one per break: the notes that stand
+# ({break key: Note}), the notes they replaced, the reconciliation they were
+# written for, each break's note box and last refusal, and the count of the
+# sets of drafts made this session
+_NOTES_KEY = "p5_notes"
+_NOTES_REPLACED_KEY = "p5_notes_replaced"
+_NOTES_FOR_KEY = "p5_notes_for"
+_NOTE_TEXT_PREFIX = "p5_note_text_"
+_NOTE_REFUSAL_PREFIX = "p5_note_refusal_"
+_DRAFTS_RUN_KEY = "p5_drafts_run"
+
 if _RES_KEY not in st.session_state:
     st.session_state[_RES_KEY] = {}
 if _PENDING_KEY not in st.session_state:
@@ -517,6 +541,8 @@ def _draft_explanations(state, client, tolerance_abs=None, tolerance_rel=None):
         str(BANK_STATEMENT_FILE), str(CASH_BOOK_FILE),
         tolerance_abs=tolerance_abs, tolerance_rel=tolerance_rel)
     narrate_state = narrate(narrate_state, client)
+    # A new set of drafts is a new result: its breaks start with no note
+    st.session_state[_DRAFTS_RUN_KEY] = st.session_state.get(_DRAFTS_RUN_KEY, 0) + 1
     st.session_state[_DRAFTS_KEY] = dict(narrate_state.drafts)
     st.session_state[_FAILURE_KEY] = narrate_state.narration_failure
     prompts = {}
@@ -552,10 +578,121 @@ def _render_explanation(brk, state):
 
 
 # =============================================================================
+# THE REVIEWER'S NOTES (Step 11), one per break
+# =============================================================================
+
+def _notes_scope(tolerance_abs, tolerance_rel):
+    """The reconciliation the notes belong to: its tolerances and its set of
+    drafts. New tolerances, or a new set of drafts (Draft explanations, or
+    Try again, which clears them), are a new result whose breaks have no
+    note. Deciding a break does not change it."""
+    drafts = (st.session_state.get(_DRAFTS_RUN_KEY, 0)
+              if _DRAFTS_KEY in st.session_state else None)
+    return (str(tolerance_abs), str(tolerance_rel), drafts)
+
+
+def _standing_notes(scope, signed=False):
+    """The notes that stand for this reconciliation, {break key: Note}. For
+    a new one, every note, replaced note and note box is cleared. Run before
+    the breaks are drawn. While a sign-off stands for the result on screen
+    (signed), its notes stand too: Try again on a run whose drafts all came
+    from the template gives the same result, still signed, and the notes
+    signed with it."""
+    ss = st.session_state
+    if ss.get(_NOTES_FOR_KEY) != scope and signed and _NOTES_KEY in ss:
+        ss[_NOTES_FOR_KEY] = scope
+    if ss.get(_NOTES_FOR_KEY) != scope:
+        ss[_NOTES_KEY] = {}
+        ss[_NOTES_REPLACED_KEY] = []
+        for key in [k for k in ss if str(k).startswith(_NOTE_TEXT_PREFIX)]:
+            del ss[key]
+        ss[_NOTES_FOR_KEY] = scope
+    return ss[_NOTES_KEY]
+
+
+def _notes_in_order(state):
+    """The notes that stand, as (break key, Note), in break order."""
+    notes = st.session_state.get(_NOTES_KEY, {})
+    return [(brk.stable_break_key, notes[brk.stable_break_key])
+            for brk in state.breaks if brk.stable_break_key in notes]
+
+
+def _notes_text(pairs):
+    """The text the sign-off record's signed_note_sha256 is the hash of: one
+    "{break key}: {text}" line per note, in break order; None for no note."""
+    if not pairs:
+        return None
+    return "\n".join("{}: {}".format(key, note.text) for key, note in pairs)
+
+
+def _shown(state):
+    """The state with every break's draft as the page shows it, the AI's or
+    the template's, as the Sign-off section reads it. A copy: the state on
+    screen is not changed."""
+    shown = copy.copy(state)
+    shown.drafts = dict(state.drafts, **{
+        brk.stable_break_key: _get_draft(brk, state)[0] for brk in state.breaks})
+    return shown
+
+
+def _signed_for_now(state, tolerance_abs, tolerance_rel):
+    """True when the sign-off that stands is for the result on screen; read
+    before the breaks are drawn, whose notes are then read only."""
+    if st.session_state.get(_SIGNED_OFF_KEY) is None:
+        return False
+    return st.session_state.get(_SIGNED_FOR_KEY) == _fingerprint(
+        _shown(state), tolerance_abs, tolerance_rel)
+
+
+def _add_note(key, signed):
+    """A break's Add note button (on_click). The rule in src/review_note.py
+    decides; the page keeps the note for its break. A note added again
+    replaces the one before, which is kept in the replaced notes with its
+    break key. The outstanding items, the box and what signing acknowledges
+    do not change."""
+    ss = st.session_state
+    note, refusal = add_note(ss.get(_REVIEWER_KEY), ss.get(_NOTE_TEXT_PREFIX + key),
+                             already_signed=signed)
+    if refusal:
+        ss[_NOTE_REFUSAL_PREFIX + key] = refusal
+        return
+    notes = ss.setdefault(_NOTES_KEY, {})
+    replaced = notes.get(key)
+    if replaced is not None:
+        ss.setdefault(_NOTES_REPLACED_KEY, []).append(
+            dict({"break": key}, **replaced.record()))
+    notes[key] = note
+
+
+def _render_break_note(brk, signed):
+    """A break's Reviewer's note, under its explanation and follow-up: what
+    a note is, the note that stands, then the box to write one and Add note.
+    The name is the Sign-off section's. Read only once the result is
+    signed."""
+    key = brk.stable_break_key
+    note = st.session_state.get(_NOTES_KEY, {}).get(key)
+    refusal = st.session_state.pop(_NOTE_REFUSAL_PREFIX + key, None)
+    st.markdown("**{}**".format(NOTE_HEADING))
+    st.caption(NOTE_MEANS)
+    if note is not None:
+        st.markdown(note_html(note), unsafe_allow_html=True)
+    if not signed:
+        st.text_area("Note", key=_NOTE_TEXT_PREFIX + key, max_chars=NOTE_LIMIT,
+                     help="Added under the reviewer name in the Sign-off section "
+                          "below. Adding a note again replaces it.")
+    st.button("Add note", key="p5_add_note_" + key, on_click=_add_note,
+              args=(key, signed), disabled=signed)
+    if signed:
+        st.caption(NOTE_SIGNED_REFUSAL)
+    if refusal:
+        st.warning(refusal)
+
+
+# =============================================================================
 # WORKBENCH
 # =============================================================================
 
-def _render_workbench(state):
+def _render_workbench(state, signed=False):
     if not state.breaks:
         st.success("Reconciled, no breaks. Every transaction matched cleanly.")
         return
@@ -569,7 +706,7 @@ def _render_workbench(state):
         st.markdown("**{} break{} to resolve**".format(
             len(open_breaks), "s" if len(open_breaks) != 1 else ""))
         for brk in open_breaks:
-            _render_open_break(brk, state)
+            _render_open_break(brk, state, signed)
     elif state.breaks:
         st.success("All breaks resolved.")
 
@@ -580,7 +717,7 @@ def _render_workbench(state):
                 _render_resolved_compact(brk, state)
 
 
-def _render_open_break(brk, state):
+def _render_open_break(brk, state, signed=False):
     key = brk.stable_break_key
 
     if st.session_state[_PENDING_KEY] == key:
@@ -597,6 +734,8 @@ def _render_open_break(brk, state):
             return
 
         _render_explanation(brk, state)
+        # Step 11: the break's reviewer's note
+        _render_break_note(brk, signed)
 
         action = st.radio(
             "Resolution",
@@ -760,6 +899,10 @@ def _render_resolved_compact(brk, state):
             res.adjustment_amount, state.side_b_label, detail)
     st.markdown("{} {} {}".format(brk_badge, res_badge, detail),
                 unsafe_allow_html=True)
+    # Step 11: the break's reviewer's note, as it stands
+    note = st.session_state.get(_NOTES_KEY, {}).get(key)
+    if note is not None:
+        st.markdown(note_html(note), unsafe_allow_html=True)
 
 
 # =============================================================================
@@ -818,7 +961,9 @@ def _sign_off(state, fingerprint, outstanding, links):
     """The Sign off button (on_click, as in Project 6). The rule decides; the
     page keeps the sign-off, the result it was signed for, and the audit row,
     with links (Step 9: every figure-check flag acknowledged, the input
-    files, and the SHA-256 of the result signed)."""
+    files, and the SHA-256 of the result signed; Step 11: the notes that
+    stand, reviewer_notes, the notes they replaced, notes_replaced, and the
+    SHA-256 of the notes, signed_note_sha256)."""
     signed, refusal = sign_off(
         st.session_state.get(_REVIEWER_KEY), st.session_state.get(_SIGN_KEY),
         already_signed=_SIGNED_OFF_KEY in st.session_state)
@@ -844,11 +989,12 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
         signed = None
     refusal = st.session_state.pop(_REFUSAL_KEY, None)
 
+    notes = _notes_in_order(state)
     st.markdown("##### Sign-off")
     st.markdown("Signing says you have reviewed the breaks and your decisions above.")
     pdf_bytes = build_pdf_bytes(state, signoff=signed,
                                 tolerance_abs=tolerance_abs,
-                                tolerance_rel=tolerance_rel)
+                                tolerance_rel=tolerance_rel, notes=dict(notes))
 
     if signed is not None:
         st.markdown("{}&nbsp; {}".format(
@@ -879,7 +1025,13 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
     links = lineage.signoff_links(
         flags=figures.flag_records(flags), input_files_used=state.input_files,
         signed_text=result_text(state, tolerance_abs=tolerance_abs,
-                                tolerance_rel=tolerance_rel))
+                                tolerance_rel=tolerance_rel),
+        note_text=_notes_text(notes))
+    # Step 11: each break's note that stands, or None with no note, and the
+    # notes they replaced
+    links["reviewer_notes"] = ({key: note.record() for key, note in notes}
+                               if notes else None)
+    links["notes_replaced"] = list(st.session_state.get(_NOTES_REPLACED_KEY, []))
     st.text_input("Reviewer name", key=_REVIEWER_KEY)
     st.text_input(WORD_LABEL, key=_SIGN_KEY, help=WORD_HELP)
     st.button("Sign off", key="btn_signoff", type="primary", on_click=_sign_off,
@@ -1086,6 +1238,11 @@ with tab_live:
             st.stop()
         recon_state = _apply_m2o_rejections(recon_state)
         recon_state = _apply_session_resolutions(recon_state)
+        # Step 11: the notes for this reconciliation, and whether the result
+        # on screen is signed (its notes are then read only)
+        _signed_now = _signed_for_now(recon_state, float(tol_abs_val),
+                                      float(tol_rel_val))
+        _standing_notes(_notes_scope(tol_abs_val, tol_rel_val), _signed_now)
 
         st.markdown("##### Match summary")
         _render_summary(recon_state)
@@ -1098,7 +1255,7 @@ with tab_live:
         st.markdown("---")
 
         st.markdown("##### Breaks")
-        _render_workbench(recon_state)
+        _render_workbench(recon_state, _signed_now)
 
         st.markdown("---")
 

@@ -7,7 +7,12 @@
 # a reviewer signs off, and it carries the sign-off: who, when, and the
 # outstanding items shown at sign-off. No page lists the rows yet. Since
 # Step 9 a row also keeps the run's input files, every figure-check flag
-# acknowledged, and the SHA-256 of the result signed (links).
+# acknowledged, and the SHA-256 of the result signed (links). Since Step 11
+# the links also carry the reviewer's notes that stand at sign-off, one per
+# break (reviewer_notes, None with no note), the notes they replaced
+# (notes_replaced, each with its break key) and the SHA-256 of the notes
+# signed (signed_note_sha256). The page holds the notes until sign-off: a
+# note on a result never signed leaves no row.
 #
 # build_audit_record() is a pure function (no Streamlit dependency) so it can
 # be tested in the main test suite.

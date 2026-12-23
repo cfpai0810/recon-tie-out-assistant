@@ -37,6 +37,7 @@ from reportlab.platypus import (
 
 from config import EFFORT
 from src import figures, lineage
+from src.review_note import NOTE_HEADING
 from src.signoff import SignOff, pdf_name, pdf_status_line
 from src.state import (
     BreakType, MatchType, ReconciliationState, ResolutionType,
@@ -101,6 +102,19 @@ def _pdf_safe(text: str) -> str:
 # The default of build_pdf_bytes' signoff: a PDF the web page did not ask
 # for (the CLI's record()), printed as it always was.
 NOT_ON_THE_WEB = object()
+
+
+def _note_cell(note) -> str:
+    """A break's reviewer's note in its row of the breaks table (Step 11):
+    the heading, the note's text with its line breaks, then who added it
+    and when. The reviewer's words are printed in the standard fonts'
+    characters (pdf_name) and escaped. Nothing when the break has no note."""
+    if note is None:
+        return ""
+    text = _pdf_safe(pdf_name(note.text)).replace("\n", "<br/>")
+    return ('<br/><font size="7"><b>{}</b><br/>{}<br/>'
+            '<font color="#898781">{}</font></font>').format(
+                _pdf_safe(NOTE_HEADING), text, _pdf_safe(pdf_name(note.line)))
 
 
 def _audit_record(state: ReconciliationState, *,
@@ -204,7 +218,8 @@ def result_text(state: ReconciliationState, *, tolerance_abs: float = 0.02,
 def build_pdf_bytes(state: ReconciliationState, *,
                     signoff=NOT_ON_THE_WEB,
                     tolerance_abs: float = 0.02,
-                    tolerance_rel: float = 0) -> bytes:
+                    tolerance_rel: float = 0,
+                    notes=None) -> bytes:
     """Build the PDF reconciliation report in memory.
 
     Finance context: this is the formal deliverable. The report shows a
@@ -220,7 +235,12 @@ def build_pdf_bytes(state: ReconciliationState, *,
     its sample reviewer). Only then does the PDF carry its status line near
     the top, and a FINAL the reviewer's name and time. Left at its default
     (the CLI's record()), the PDF prints as it always has.
+
+    notes (Step 11) is the web page's reviewer's notes, {break key: Note}
+    from src/review_note.py: each prints under its break, in the breaks
+    table, in the DRAFT and the FINAL PDF alike.
     """
+    notes = notes or {}
 
     # ── Compute figures (matching the web position panel) ────────────
     def _dec(v):
@@ -479,18 +499,20 @@ def build_pdf_bytes(state: ReconciliationState, *,
                         f'<br/><font size="7" color="#898781">'
                         f'Adj: {res.adjustment_amount:,.2f}'
                         f' ({res.adjustment_side})</font>')
-                res_cell = Paragraph("".join(parts), S_BODY)
+                cell = "".join(parts)
             else:
                 draft = state.drafts.get(brk.stable_break_key)
                 if draft:
                     safe = (draft.explanation
                             .replace("&", "&amp;").replace("<", "&lt;"))
-                    res_cell = Paragraph(
-                        f'<b>Open</b><br/>'
-                        f'<font size="7" color="#898781">'
-                        f'<i>{safe}</i></font>', S_BODY)
+                    cell = (f'<b>Open</b><br/>'
+                            f'<font size="7" color="#898781">'
+                            f'<i>{safe}</i></font>')
                 else:
-                    res_cell = Paragraph("<b>Open</b>", S_BODY)
+                    cell = "<b>Open</b>"
+            # Step 11: the break's reviewer's note, under it
+            res_cell = Paragraph(
+                cell + _note_cell(notes.get(brk.stable_break_key)), S_BODY)
 
             brk_rows.append([
                 Paragraph(
