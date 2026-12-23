@@ -54,9 +54,9 @@ from tests.test_step9 import (  # noqa: F401  (the stand-in key fixture)
 # The shared parts, the same bytes in all five projects (section 2)
 SHARED = {
     "src/review_note.py":
-        "0928d09a595311a625f48fc05a2d217dd31486831ff66c8c566b5b3bc86c9629",
+        "52da7bdb78ea13006248ed1288026eb241f70dc0658148a5a1653ed237fc9500",
     "tests/test_review_note.py":
-        "b2fc1e7fbb597ed82eae8f2a0832a380c01b65b1d9751b9a15de385ed2485a3d",
+        "ec7c0036e42737db3dc51954a46879c8d41d6ac97dda4329b39d67229129f4ef",
     "src/lineage.py":
         "b3af93b4a8d261c982bc81f8d18db9fda561811609c445af54d0a0d94958f599",
     "streamlit_app/lib/note_box.py":
@@ -191,7 +191,7 @@ class Test11Stage1TheNote:
         raw = "  \x07Line one\n\nLine\ttwo \x1b  "
         _add(at, INV, raw, name="A. Reviewer")
         note = _notes(at)[INV]
-        assert note.text == clean_note(raw) == "Line one\n\nLinetwo"
+        assert note.text == clean_note(raw) == "Line one\n\nLine two"
         assert not _refusals(at)
         # A note over the limit is cut at NOTE_LIMIT characters
         _add(at, INV, "x" * (NOTE_LIMIT + 1))
@@ -444,6 +444,13 @@ def _text(draft):
     return "{}\n\nSuggested follow-up: {}".format(draft["explanation"], draft["follow_up"])
 
 
+def _reply_form(draft):
+    """A draft in the reply form the page reads, as draft_reply() makes it:
+    the one the model is given to rewrite (Step 11c)."""
+    return json.dumps({"explanation": draft["explanation"], "follow_up": draft["follow_up"]},
+                      ensure_ascii=False)
+
+
 # INV-2214's first draft, as BreakClient gives it, and its redrafts: with
 # the note attributed and no new figure; with no attribution; with a number
 # from the note
@@ -451,6 +458,8 @@ FIRST_EXPLANATION = ("The two sides show a difference of 72.00, most likely a ti
                      "or keying difference.")
 FIRST = _text({"explanation": FIRST_EXPLANATION,
                "follow_up": "Agree the entry with its source document."})
+FIRST_REPLY = _reply_form({"explanation": FIRST_EXPLANATION,
+                           "follow_up": "Agree the entry with its source document."})
 REDRAFT = {"explanation": "The reviewer notes that the supplier confirmed by email that "
                           "the cash book amount was keyed wrong; the two sides show a "
                           "difference of 72.00.",
@@ -600,11 +609,13 @@ class Test11Stage2TheRequest:
         assert {k: request[k] for k in ("model", "max_tokens", "output_config")} == {
             k: first[k] for k in ("model", "max_tokens", "output_config")}
         # The break's own prompts, unchanged, a blank line, then the rule and
-        # the blocks; the draft is the break's explanation and follow-up
+        # the blocks; the draft is the break's explanation and follow-up, in
+        # the reply form the page reads (Step 11c)
         assert request["system"] == first["system"] + "\n\n" + REDRAFT_RULE
         assert first["system"] == SYSTEM_PROMPT
         user = request["messages"][0]["content"]
-        assert user == first["messages"][0]["content"] + "\n\n" + prompt_blocks(FIRST, note)
+        assert user == (first["messages"][0]["content"] + "\n\n"
+                        + prompt_blocks(FIRST_REPLY, note))
         assert len(request["messages"]) == 1
         # That break alone
         assert user.count("Break type:") == 1
@@ -624,7 +635,7 @@ class Test11Stage2TheRequest:
         _use(at)
         _redraft(at)
         assert client.requests[-1]["messages"][0]["content"].endswith(
-            prompt_blocks(_text(REDRAFT), note))
+            prompt_blocks(_reply_form(REDRAFT), note))
         assert _chain(at)[2]["parent_sha256"] == lineage.text_sha256(_text(REDRAFT))
         assert FIRST == draft_text(at.session_state["p5_ai_drafts"][INV])
 
@@ -698,11 +709,12 @@ class Test11Stage2Acceptance:
         assert at.text_input(key="p5_reviewer").value == "A. Reviewer"
         assert at.text_input(key="p5_sign").value == "SIGN"
         # No further redraft of the break until the choice; another break's
-        # waits for it too; Sign off disabled
+        # waits for it too; Sign off disabled; and (Step 11c) the break's
+        # decisions, with the line under them
         assert "p5_redraft_" + INV not in _redraft_buttons(at)
         assert at.button(key="p5_redraft_" + OTHER).disabled
         assert at.button(key="btn_signoff").disabled
-        assert _captions(at).count(CHOOSE_FIRST) == 2
+        assert _captions(at).count(CHOOSE_FIRST) == 3
         # A sign-off that lands anyway is refused
         at.button(key="btn_signoff").click().run()
         assert not at.exception
@@ -988,7 +1000,7 @@ class Test11Stage2TheLiveCheck:
         assert request["system"] == explain["system"] + "\n\n" + REDRAFT_RULE
         content = request["messages"][0]["content"]
         assert content.startswith(explain["messages"][0]["content"]
-                                  + "\n\n<draft>\n" + FIRST + "\n</draft>\n")
+                                  + "\n\n<draft>\n" + FIRST_REPLY + "\n</draft>\n")
         assert '<reviewer_note by="The owner (live check)"' in content
         assert content.endswith("\n" + NOTE + "\n</reviewer_note>")
         assert raw.count(KEY_PREFIX) == 0 and "stand-in" not in raw

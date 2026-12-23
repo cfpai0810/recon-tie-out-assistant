@@ -8,21 +8,24 @@ Reconciliation page's Draft explanations does, through src/model_call.py,
 the one function that makes the app's model calls: one call per break. The
 system prompt is Step 10a's: it holds the rule against new arithmetic.
 
-For each call it writes one JSON line to --out: the model asked for and the
-model served, the stop reason, the effort, the input and output tokens, the
-failure code if any, the figure check's flags on the draft (its explanation
-and its follow-up), the input files' SHA-256, the text (exactly the draft
-the app would show for that break, as {"explanation": ..., "follow_up":
-...}; or null for a failure) and the seconds the call took, to one decimal
-place (Step 9g).
+For each call it writes one JSON line to --out, as soon as the call ends
+(Step 11c), so a later call that fails or crashes leaves the lines of the
+calls already made: the model asked for and the model served, the stop
+reason, the effort, the input and output tokens, the failure code if any,
+the figure check's flags on the draft (its explanation and its follow-up),
+the input files' SHA-256, the text (exactly the draft the app would show
+for that break, as {"explanation": ..., "follow_up": ...}; or null for a
+failure) and the seconds the call took, to one decimal place (Step 9g).
 
 Then (Step 11) it asks for one redraft of the break that holds INV-2214,
 "redraft INV-2214", with the note in REDRAFTS, as the page's Redraft with
 this note asks (streamlit_app/lib/redraft.py): that break alone, its draft
-as one text (draft_text), checked as the first was. Its line also holds its
-note, its attribution flag (or null) and the SHA-256 of the draft it came
-from (parent_sha256). A first draft of that break that fails leaves nothing
-to redraft, so no redraft is asked for.
+given in the reply form the app reads, {"explanation": ..., "follow_up":
+...} (draft_reply, Step 11c), checked as the first was. Its line also holds
+its note, its attribution flag (or null) and the SHA-256 of the draft it
+came from, as one text (draft_text), as parent_sha256. A first draft of
+that break that fails leaves nothing to redraft, so no redraft is asked
+for.
 
 It writes no key, no request id and no model text beyond what the app
 itself shows (a flag quotes the words it flags, as the app's box does). It
@@ -130,15 +133,27 @@ def _line(call, result, code, flags, input_files, text, seconds) -> dict:
     }
 
 
-def _redraft_lines(client, state, drafts, input_files) -> list[dict]:
+def _write(out: Path, line: dict) -> dict:
+    """One call's line, added to out as soon as its call ends (Step 11c).
+    Returns the line."""
+    with open(out, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(line) + "\n")
+    return line
+
+
+def _redraft_lines(client, state, drafts, input_files, out: Path) -> list[dict]:
     """The redraft of one break (Step 11), asked with its note as the page
-    asks, never retried. drafts is each break's first draft, by its stable
-    key, for the breaks whose first call gave one."""
+    asks, never retried, its line written to out as its call ends. drafts is
+    each break's first draft, by its stable key, for the breaks whose first
+    call gave one; the model is given it in the reply form the app reads
+    (Step 11c)."""
     from datetime import datetime, timezone
     from src import figures, lineage
     from src.model_call import ModelCallFailed
     from src.review_note import Note, attribution_flag
-    from src.step5_narrate import SYSTEM_PROMPT, _build_ai_prompt, draft_from, draft_text
+    from src.step5_narrate import (
+        SYSTEM_PROMPT, _build_ai_prompt, draft_from, draft_reply, draft_text,
+    )
     from streamlit_app.lib import redraft
     a_label, b_label = state.side_a_label, state.side_b_label
     lines = []
@@ -151,7 +166,8 @@ def _redraft_lines(client, state, drafts, input_files) -> list[dict]:
         draft = draft_text(drafts[brk.stable_break_key])
         note = Note(NOTE_BY, said, datetime.now(timezone.utc))
         _, _, result, seconds = redraft.ask(
-            client, SYSTEM_PROMPT, _build_ai_prompt(brk, a_label, b_label), draft, note)
+            client, SYSTEM_PROMPT, _build_ai_prompt(brk, a_label, b_label),
+            draft_reply(drafts[brk.stable_break_key]), note)
         code, flags, text, attribution = result.code, None, None, None
         if result.ok:
             try:
@@ -167,13 +183,13 @@ def _redraft_lines(client, state, drafts, input_files) -> list[dict]:
         line = _line(call, result, code, flags, input_files, text, seconds)
         line.update({"note": note.text, "attribution": attribution,
                      "parent_sha256": lineage.text_sha256(draft)})
-        lines.append(line)
+        lines.append(_write(out, line))
     return lines
 
 
 def run(client, out: Path) -> list[dict]:
-    """Each break's draft, then the redraft of one break, one line per call
-    written to out. Returns the lines."""
+    """Each break's draft, then the redraft of one break, one line per call,
+    each written to out as its call ends. Returns the lines."""
     from config import BANK_STATEMENT_FILE, CASH_BOOK_FILE, TOLERANCE_ABS, TOLERANCE_REL
     from src import figures
     from src.model_call import ModelCallFailed, call_model
@@ -208,12 +224,9 @@ def run(client, out: Path) -> list[dict]:
                 text = {"explanation": draft.explanation, "follow_up": draft.follow_up}
                 figure_flags = figures.check_draft(draft, brk, a_label, b_label)
                 drafts[brk.stable_break_key] = draft
-        lines.append(_line(_call_name(brk), result, code, figure_flags,
-                           state.input_files, text, seconds))
-    lines += _redraft_lines(client, state, drafts, state.input_files)
-    with open(out, "a", encoding="utf-8", newline="\n") as fh:
-        for line in lines:
-            fh.write(json.dumps(line) + "\n")
+        lines.append(_write(out, _line(_call_name(brk), result, code, figure_flags,
+                                       state.input_files, text, seconds)))
+    lines += _redraft_lines(client, state, drafts, state.input_files, out)
     return lines
 
 

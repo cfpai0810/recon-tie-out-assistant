@@ -99,6 +99,12 @@ def _pdf_safe(text: str) -> str:
     return escape(text)
 
 
+def _row_text(text: str) -> str:
+    """A draft's words in its break's row, escaped as the row's open
+    explanation always has been (Step 11c)."""
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+
 # The default of build_pdf_bytes' signoff: a PDF the web page did not ask
 # for (the CLI's record()), printed as it always was.
 NOT_ON_THE_WEB = object()
@@ -221,7 +227,8 @@ def build_pdf_bytes(state: ReconciliationState, *,
                     tolerance_rel: float = 0,
                     notes=None,
                     earlier=None,
-                    flags=None) -> bytes:
+                    flags=None,
+                    redrafted=None) -> bytes:
     """Build the PDF reconciliation report in memory.
 
     Finance context: this is the formal deliverable. The report shows a
@@ -247,9 +254,14 @@ def build_pdf_bytes(state: ReconciliationState, *,
     under EARLIER_HEADING, each marked not signed. flags, when given, is
     each break's flags as the page shows them, {break key: [Flag]}: a
     redraft used carries its attribution flag; left at None, the figure
-    check's on each draft, as before.
+    check's on each draft, as before. redrafted (Step 11c), when given, is
+    the keys of the breaks whose current draft is a redraft the reviewer
+    used: each such row prints that draft in full, its explanation and its
+    follow-up, whether the break is open or decided. Left at None, every row
+    prints as before.
     """
     notes = notes or {}
+    redrafted = redrafted or set()
 
     # ── Compute figures (matching the web position panel) ────────────
     def _dec(v):
@@ -519,6 +531,16 @@ def build_pdf_bytes(state: ReconciliationState, *,
                             f'<i>{safe}</i></font>')
                 else:
                     cell = "<b>Open</b>"
+            # Step 11c: a redraft used is the draft signed, so its row prints
+            # it in full: a decided break's explanation after the decision,
+            # an open break's after Open as before, then the follow-up
+            draft = state.drafts.get(brk.stable_break_key)
+            if brk.stable_break_key in redrafted and draft is not None:
+                if res:
+                    cell += (f'<br/><font size="7" color="#898781">'
+                             f'<i>{_row_text(draft.explanation)}</i></font>')
+                cell += (f'<br/><font size="7" color="#898781">Suggested follow-up: '
+                         f'{_row_text(draft.follow_up)}</font>')
             # Step 11: the break's reviewer's note, under it
             res_cell = Paragraph(
                 cell + _note_cell(notes.get(brk.stable_break_key)), S_BODY)

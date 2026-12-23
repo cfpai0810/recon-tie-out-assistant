@@ -8,6 +8,7 @@
 #   - _build_ai_prompt():  construct the prompt for Claude
 #   - _call_ai():          one model call through src/model_call.py
 #   - draft_from():        a call's reply, its JSON read into a draft
+#   - draft_reply():       a draft in the reply form draft_from reads (Step 11c)
 #
 # Core rule: the AI explains breaks it did not choose. It never decides
 # what is a break, never changes a figure, and if it fails, the break
@@ -248,6 +249,17 @@ def draft_text(draft: Draft) -> str:
     rewrite, and each draft's text on record, on the page and in the live
     check alike."""
     return "{}\n\nSuggested follow-up: {}".format(draft.explanation, draft.follow_up)
+
+
+def draft_reply(draft: Draft) -> str:
+    """A break's draft in the reply form the app reads (Step 11c): the JSON
+    the first request asks for, {"explanation": ..., "follow_up": ...}, which
+    draft_from reads back to the same explanation and follow-up. The draft a
+    redraft is given to rewrite, on the page and in the live check alike, so
+    the model is shown the form its reply must keep. The text on record, and
+    the hash of the draft a redraft came from, stay draft_text's."""
+    return json.dumps({"explanation": draft.explanation, "follow_up": draft.follow_up},
+                      ensure_ascii=False)
 
 
 def narrate(state: ReconciliationState, client=None) -> ReconciliationState:

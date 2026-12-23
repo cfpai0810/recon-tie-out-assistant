@@ -332,8 +332,8 @@ FINAL alike. The notes are held on the page until sign-off; the sign-off
 record then keeps them as `reviewer_notes`, by break, with any note they
 replaced in `notes_replaced` and the SHA-256 of the notes signed, in break
 order, as `signed_note_sha256`. A note not signed leaves no record. After
-sign-off the notes are read only. New tolerances, or a new set of drafts,
-is a new result with no note; deciding a break does not clear one.
+sign-off the notes are read only. The notes belong to the reconciliation,
+its tolerances and its set of drafts; deciding a break does not clear one.
 
 Under a break's note, **Redraft with this note** asks the model once for a
 new draft of that break's explanation and follow-up, in the light of the
@@ -359,10 +359,31 @@ asked with and the hash of its request), and `signed_draft`, the draft
 signed of each break. The PDF prints the drafts signed in the breaks table,
 then any other draft, with its break, under "Earlier drafts (not signed)".
 
+Step 11c, after the reviewer's verdict. The notes, the notes they replaced,
+the drafts and the attempts are kept for each reconciliation, its tolerances
+and its set of drafts: tolerances moved away and back bring them back as
+they were, even a move that changes the set of breaks, and a new set of
+drafts still starts with none. Moving the tolerances clears a sign-off, as
+before. While a break's redraft waits for the choice, that break's decisions
+are locked, with the line "Choose the redraft or keep the current text
+before signing." under them; the other breaks can still be decided. A break
+whose current draft is a redraft prints it in full in its row of the PDF,
+the explanation and the follow-up, open or decided. A redraft's draft goes
+to the model in the reply form the app reads, `{"explanation": ...,
+"follow_up": ...}`; `text`, `text_sha256` and `parent_sha256` stay on the
+text as signed. A note replaced after a redraft was asked with it puts one
+more line in the box of that text, the current one or a redraft waiting:
+"The text was redrafted with an earlier note, since replaced. The note shown
+is not the one it used." Signing acknowledges it with the other flags, and
+the PDF prints it; it goes when the note it used is put back word for word,
+and a first draft never has it. A tab in a note becomes one space, so words
+pasted from a spreadsheet stay apart.
+
 The rule, its messages and the redraft are `src/review_note.py` and
 `streamlit_app/lib/redraft.py`, the same bytes in all five projects of the
 series, with their tests. The live check asks for one redraft of
-INV-2214's explanation, with a note about the supplier's email. The
+INV-2214's explanation, with a note about the supplier's email, and writes
+each call's line as soon as the call ends. The
 attribution check reads for a phrase such as "The reviewer notes"; it
 cannot tell whether the words around that phrase are the note's.
 
@@ -507,7 +528,7 @@ back into a DRAFT), so a signed result names the inputs it came from.
 ## Test suite
 
 <!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
-The suite has **730 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+The suite has **768 tests**, counted by its last full, passing run (`generated/test_counts.json`).
 <!-- /test-count -->
 
 The suite blocks every connection that leaves this machine, including during

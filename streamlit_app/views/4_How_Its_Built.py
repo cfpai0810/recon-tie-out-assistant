@@ -99,7 +99,14 @@ st.write(
     "flags a redraft that does not say which words come from the note. The "
     "reviewer sees the redraft with its changes marked and uses it or keeps "
     "the current text before signing; every draft is kept with the "
-    "sign-off, and the PDF lists the drafts not signed.")
+    "sign-off, and the PDF lists the drafts not signed. The notes and the "
+    "drafts are kept for each reconciliation: tolerances moved away and back "
+    "bring them back, even a move that changes which breaks there are. While a "
+    "break's redraft waits, that break cannot be decided. The model is given "
+    "its draft in the reply form the app reads, and the PDF prints a redraft "
+    "used in full in its break's row. If the note is replaced after a redraft "
+    "was asked with it, that text carries one more flag, saying it was "
+    "redrafted with an earlier note, until the note is put back word for word.")
 
 st.info(
     "In one line: the model reads the classified breaks and writes the "
