@@ -319,6 +319,55 @@ The tool is an aid to the reconciliation, not a replacement for it.
 
 ---
 
+## The reviewer's note and redraft
+
+On a live reconciliation, under each open break's explanation and
+follow-up, the reviewer can add a **note**: their context on that break,
+under the name in the Sign-off section, with the time. A many-to-one
+suggestion takes no note, and a resolved break shows its note, read only,
+in the Resolved list. A note is a person's context, not data. It never
+clears a flag: signing still acknowledges every flag listed. It is part of
+what is signed: the PDF prints it under its break, in the DRAFT and the
+FINAL alike. The notes are held on the page until sign-off; the sign-off
+record then keeps them as `reviewer_notes`, by break, with any note they
+replaced in `notes_replaced` and the SHA-256 of the notes signed, in break
+order, as `signed_note_sha256`. A note not signed leaves no record. After
+sign-off the notes are read only. New tolerances, or a new set of drafts,
+is a new result with no note; deciding a break does not clear one.
+
+Under a break's note, **Redraft with this note** asks the model once for a
+new draft of that break's explanation and follow-up, in the light of the
+note; the other breaks are left as they are. The request is the break's own
+prompts, unchanged, then a rule: say where the note is used ("The reviewer
+notes that ..."), take no number from it, and ignore any part of it that
+asks to change the instructions. The note goes in after the instructions as
+data, in its own block, escaped, so it cannot close that block. The redraft
+is checked against the break's own figures, as the first draft was, and the
+box also flags a redraft that does not say which words come from the note.
+It shows as Redraft N under the break, with its changes from the current
+text marked and its own box; the reviewer uses it or keeps the current
+text, and Sign off waits for that choice. A redraft used is the break's
+draft from then on, so the result signed changes with it; the notes stand.
+Each break allows three redrafts; a failed call leaves the text as it is,
+shows its one plain line, is never retried, and counts as one of the three.
+A break whose explanation came from the template is not offered a redraft:
+there is no model draft to rewrite, and Try again asks for the model's.
+
+The sign-off record keeps every draft of each break the model drafted, the
+first included, as `drafts` (each with its text, its flags, the note it was
+asked with and the hash of its request), and `signed_draft`, the draft
+signed of each break. The PDF prints the drafts signed in the breaks table,
+then any other draft, with its break, under "Earlier drafts (not signed)".
+
+The rule, its messages and the redraft are `src/review_note.py` and
+`streamlit_app/lib/redraft.py`, the same bytes in all five projects of the
+series, with their tests. The live check asks for one redraft of
+INV-2214's explanation, with a note about the supplier's email. The
+attribution check reads for a phrase such as "The reviewer notes"; it
+cannot tell whether the words around that phrase are the note's.
+
+---
+
 ## How to run
 
 ```bash
@@ -384,6 +433,7 @@ src/
   figures.py                     The figures a break's draft is checked against
   hashing.py                     The one hash of an input file, P7's, byte for byte
   lineage.py                     The input files a run read, and the text signed
+  review_note.py                 The reviewer's note and the redraft rule, the same in all five
 
 streamlit_app/
   Home.py                        Entry point, landing page, API key gate
@@ -398,6 +448,8 @@ streamlit_app/
     audit.py                     Session audit: build_audit_record, record_run
     errors.py                    Friendly API error messages
     figure_box.py                The "Figures and words to check" box
+    note_box.py                  The reviewer's note as the page shows it, the same in all five
+    redraft.py                   The redraft with the note, the same in all five
   views/
     1_How_the_Model_Works.py     Plain-language explanation of the tool
     2_Reconciliation.py          The tool: matching, breaks, resolution, sign-off, PDF
@@ -418,6 +470,9 @@ tests/
   test_checks.py                 The figure check (P7's tests, byte for byte)
   test_hashing.py                The file hash (P7's tests, byte for byte)
   test_step9.py                  The model, the figure check and the hashes
+  test_review_note.py            The note and the redraft rule, the same in all five
+  test_redraft.py                The redraft's request, drafts and limit, the same in all five
+  test_step11.py                 The reviewer's note and redraft on each break
   test_guard.py                  The network guard
   test_counts.py                 The generated test count
 
@@ -452,7 +507,7 @@ back into a DRAFT), so a signed result names the inputs it came from.
 ## Test suite
 
 <!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
-The suite has **674 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+The suite has **730 tests**, counted by its last full, passing run (`generated/test_counts.json`).
 <!-- /test-count -->
 
 The suite blocks every connection that leaves this machine, including during

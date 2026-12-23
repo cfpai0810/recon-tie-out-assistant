@@ -242,6 +242,14 @@ def draft_from(result) -> Draft:
     )
 
 
+def draft_text(draft: Draft) -> str:
+    """A break's draft as one text (Step 11): the explanation, then the
+    follow-up, as the page's card shows them. The text a redraft is asked to
+    rewrite, and each draft's text on record, on the page and in the live
+    check alike."""
+    return "{}\n\nSuggested follow-up: {}".format(draft.explanation, draft.follow_up)
+
+
 def narrate(state: ReconciliationState, client=None) -> ReconciliationState:
     """Generate an explanation and follow-up for each break.
 

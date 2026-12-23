@@ -83,6 +83,24 @@ st.write(
     "without re-asking, and warns if the underlying figures have "
     "changed.")
 
+st.markdown("**The reviewer's note and redraft.**")
+st.write(
+    "Before signing, the reviewer can add a note to each open break: their "
+    "context on that break, with their name and the time. The note is a "
+    "person's context, not data. It never clears a flag, it is printed in the "
+    "PDF under its break and kept with the sign-off, and it is read only once "
+    "the result is signed. The reviewer can then ask the model for a redraft "
+    "of that break's explanation in the light of the note, up to three times "
+    "a break; the other breaks are left as they are. The note reaches the "
+    "model as data, in its own block after the instructions, and the model is "
+    "told to say where it uses the note, to take no number from it and to "
+    "ignore any part of it that asks to change the rules. The redraft is "
+    "checked against the same figures as the first draft, and the box also "
+    "flags a redraft that does not say which words come from the note. The "
+    "reviewer sees the redraft with its changes marked and uses it or keeps "
+    "the current text before signing; every draft is kept with the "
+    "sign-off, and the PDF lists the drafts not signed.")
+
 st.info(
     "In one line: the model reads the classified breaks and writes the "
     "explanation; Python does all the matching and arithmetic; you "

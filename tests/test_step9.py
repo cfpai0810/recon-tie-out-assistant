@@ -689,7 +689,7 @@ def _live_check():
     return module
 
 
-def _git_says(branch="step10", head="1" * 40, changed=""):
+def _git_says(branch="step11", head="1" * 40, changed=""):
     answers = {("rev-parse", "--abbrev-ref", "HEAD"): branch,
                ("rev-parse", "HEAD"): head,
                ("status", "--porcelain", "--untracked-files=no"): changed}
@@ -732,7 +732,7 @@ def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
 
 class TestLiveCheckGates:
     @pytest.mark.parametrize("git, said", [
-        (dict(branch="main"), "not step10"),
+        (dict(branch="main"), "not step11"),
         (dict(head="2" * 40), "the head is"),
         (dict(changed=" M config.py"), "a tracked file has changed"),
     ], ids=["another branch", "another head", "a changed file"])
@@ -791,9 +791,10 @@ class TestLiveCheckLines:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
         client = BreakClient()
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
-        assert len(lines) == 8 == len(client.requests)
-        assert [line["call"] for line in lines] == CALLS
-        for line, request in zip(lines, client.requests):
+        # One line per break, then Step 11's redraft of INV-2214's break
+        assert len(lines) == 9 == len(client.requests)
+        assert [line["call"] for line in lines] == CALLS + ["redraft INV-2214"]
+        for line, request in zip(lines[:8], client.requests):
             assert set(request) == REQUEST_KEYS
             assert set(line) == LIVE_LINE_KEYS
             assert (line["app"], line["model_asked"], line["model_served"],
@@ -813,7 +814,8 @@ class TestLiveCheckLines:
 
     def test_a_seeded_error_shows_in_its_line(self, tmp_path, monkeypatch):
         lines, raw = _live_check_run(BreakClient(seeded=True), tmp_path, monkeypatch)
-        assert [line["flags"] for line in lines] == [[SEEDED_FLAG]] + [[]] * 7
+        # The breaks' lines; the ninth is Step 11's redraft
+        assert [line["flags"] for line in lines[:8]] == [[SEEDED_FLAG]] + [[]] * 7
 
     def test_a_reply_that_is_not_the_json_asked_for(self, tmp_path, monkeypatch):
         client = fakes.RecordingClient(fakes.reply([fakes.text_block("Not JSON.")]))
@@ -844,7 +846,8 @@ class TestLiveCheck9g:
     def test_a_fake_replys_text_is_in_its_line(self, tmp_path, monkeypatch):
         lines, raw = _live_check_run(fakes.RecordingClient(fakes.reply(
             [fakes.thinking_block(), fakes.text_block(TEXT)])), tmp_path, monkeypatch)
-        assert [line["text"] for line in lines] == [DRAFT] * 8
+        # The breaks' lines; the ninth is Step 11's redraft
+        assert [line["text"] for line in lines[:8]] == [DRAFT] * 8
         assert "Stand-in reasoning" not in raw
 
     def test_the_text_is_the_draft_the_page_shows(self, tmp_path, monkeypatch):
@@ -853,7 +856,8 @@ class TestLiveCheck9g:
         from src.step5_narrate import narrate
         lines, _ = _live_check_run(BreakClient(), tmp_path, monkeypatch)
         state = narrate(_sample(), BreakClient())
-        assert [line["text"] for line in lines] == [
+        # The breaks' lines; the ninth is Step 11's redraft
+        assert [line["text"] for line in lines[:8]] == [
             {"explanation": state.drafts[b.stable_break_key].explanation,
              "follow_up": state.drafts[b.stable_break_key].follow_up}
             for b in state.breaks]
@@ -863,7 +867,8 @@ class TestLiveCheck9g:
         for number in range(8):
             ticks += [100.0 * number, 100.0 * number + 12.34]
         lines, raw = _live_check_run(BreakClient(), tmp_path, monkeypatch, ticks=ticks)
-        assert [line["seconds"] for line in lines] == [12.3] * 8
+        # The breaks' lines; the ninth is Step 11's redraft, timed by its own clock
+        assert [line["seconds"] for line in lines[:8]] == [12.3] * 8
         assert raw.count('"seconds": 12.3') == 8
 
     def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):

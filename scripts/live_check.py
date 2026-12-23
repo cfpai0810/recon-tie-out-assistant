@@ -1,7 +1,7 @@
-"""The owner's live check (Step 9, section 7; Step 10d): the app's model
-path, once, on the sample, with the owner's own key.
+"""The owner's live check (Step 9, section 7; Step 10d; Step 11): the app's
+model path on the sample, with the owner's own key.
 
-    python scripts/live_check.py --expect-head <step10 head> --out <results.jsonl>
+    python scripts/live_check.py --expect-head <step11 head> --out <results.jsonl>
 
 It drafts an explanation for each of the sample's 8 breaks, as the
 Reconciliation page's Draft explanations does, through src/model_call.py,
@@ -14,11 +14,21 @@ failure code if any, the figure check's flags on the draft (its explanation
 and its follow-up), the input files' SHA-256, the text (exactly the draft
 the app would show for that break, as {"explanation": ..., "follow_up":
 ...}; or null for a failure) and the seconds the call took, to one decimal
-place (Step 9g). It writes no key, no request id and no model text beyond
-what the app itself shows (a flag quotes the words it flags, as the app's
-box does). It writes nothing else, anywhere: no PDF and no audit line.
+place (Step 9g).
 
-Before anything is sent it checks that the clone is on branch step10, at
+Then (Step 11) it asks for one redraft of the break that holds INV-2214,
+"redraft INV-2214", with the note in REDRAFTS, as the page's Redraft with
+this note asks (streamlit_app/lib/redraft.py): that break alone, its draft
+as one text (draft_text), checked as the first was. Its line also holds its
+note, its attribution flag (or null) and the SHA-256 of the draft it came
+from (parent_sha256). A first draft of that break that fails leaves nothing
+to redraft, so no redraft is asked for.
+
+It writes no key, no request id and no model text beyond what the app
+itself shows (a flag quotes the words it flags, as the app's box does). It
+writes nothing else, anywhere: no PDF and no audit line.
+
+Before anything is sent it checks that the clone is on branch step11, at
 the head given, with no change to a tracked file; and that --out is outside
 the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
 read. The client is built for https://api.anthropic.com with no retries,
@@ -40,8 +50,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 API_URL = "https://api.anthropic.com"
-BRANCH = "step10"
+BRANCH = "step11"
 APP = "P5"
+# The redraft call (Step 11): the reference of the break redrafted, the
+# call's name and its note, exactly
+REDRAFTS = [
+    ("INV-2214", "redraft INV-2214", "The supplier confirmed by email that the "
+                                     "cash book amount was keyed wrong."),
+]
+NOTE_BY = "The owner (live check)"
 
 
 def _git(*args) -> str:
@@ -113,8 +130,50 @@ def _line(call, result, code, flags, input_files, text, seconds) -> dict:
     }
 
 
+def _redraft_lines(client, state, drafts, input_files) -> list[dict]:
+    """The redraft of one break (Step 11), asked with its note as the page
+    asks, never retried. drafts is each break's first draft, by its stable
+    key, for the breaks whose first call gave one."""
+    from datetime import datetime, timezone
+    from src import figures, lineage
+    from src.model_call import ModelCallFailed
+    from src.review_note import Note, attribution_flag
+    from src.step5_narrate import SYSTEM_PROMPT, _build_ai_prompt, draft_from, draft_text
+    from streamlit_app.lib import redraft
+    a_label, b_label = state.side_a_label, state.side_b_label
+    lines = []
+    for reference, call, said in REDRAFTS:
+        found = [brk for brk in state.breaks if brk.stable_break_key in drafts and any(
+            r.reference == reference for r in brk.side_a_records + brk.side_b_records)]
+        if not found:
+            continue
+        brk = found[0]
+        draft = draft_text(drafts[brk.stable_break_key])
+        note = Note(NOTE_BY, said, datetime.now(timezone.utc))
+        _, _, result, seconds = redraft.ask(
+            client, SYSTEM_PROMPT, _build_ai_prompt(brk, a_label, b_label), draft, note)
+        code, flags, text, attribution = result.code, None, None, None
+        if result.ok:
+            try:
+                new = draft_from(result)
+            except ModelCallFailed as exc:
+                code = exc.code
+            except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+                code = "unreadable_reply"
+            else:
+                text = {"explanation": new.explanation, "follow_up": new.follow_up}
+                flags = figures.check_draft(new, brk, a_label, b_label)
+                attribution = attribution_flag(draft_text(new), note)
+        line = _line(call, result, code, flags, input_files, text, seconds)
+        line.update({"note": note.text, "attribution": attribution,
+                     "parent_sha256": lineage.text_sha256(draft)})
+        lines.append(line)
+    return lines
+
+
 def run(client, out: Path) -> list[dict]:
-    """Each break's draft, one line per call written to out. Returns the lines."""
+    """Each break's draft, then the redraft of one break, one line per call
+    written to out. Returns the lines."""
     from config import BANK_STATEMENT_FILE, CASH_BOOK_FILE, TOLERANCE_ABS, TOLERANCE_REL
     from src import figures
     from src.model_call import ModelCallFailed, call_model
@@ -129,7 +188,7 @@ def run(client, out: Path) -> list[dict]:
                            tolerance_rel=TOLERANCE_REL))
     a_label, b_label = state.side_a_label, state.side_b_label
 
-    lines = []
+    lines, drafts = [], {}
     for brk in state.breaks:
         started = time.monotonic()
         result = call_model(client, system=SYSTEM_PROMPT,
@@ -148,8 +207,10 @@ def run(client, out: Path) -> list[dict]:
                 # The draft as shown: its explanation and its follow-up
                 text = {"explanation": draft.explanation, "follow_up": draft.follow_up}
                 figure_flags = figures.check_draft(draft, brk, a_label, b_label)
+                drafts[brk.stable_break_key] = draft
         lines.append(_line(_call_name(brk), result, code, figure_flags,
                            state.input_files, text, seconds))
+    lines += _redraft_lines(client, state, drafts, state.input_files)
     with open(out, "a", encoding="utf-8", newline="\n") as fh:
         for line in lines:
             fh.write(json.dumps(line) + "\n")

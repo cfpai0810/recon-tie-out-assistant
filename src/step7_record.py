@@ -37,7 +37,7 @@ from reportlab.platypus import (
 
 from config import EFFORT
 from src import figures, lineage
-from src.review_note import NOTE_HEADING
+from src.review_note import EARLIER_HEADING, NOTE_HEADING
 from src.signoff import SignOff, pdf_name, pdf_status_line
 from src.state import (
     BreakType, MatchType, ReconciliationState, ResolutionType,
@@ -219,7 +219,9 @@ def build_pdf_bytes(state: ReconciliationState, *,
                     signoff=NOT_ON_THE_WEB,
                     tolerance_abs: float = 0.02,
                     tolerance_rel: float = 0,
-                    notes=None) -> bytes:
+                    notes=None,
+                    earlier=None,
+                    flags=None) -> bytes:
     """Build the PDF reconciliation report in memory.
 
     Finance context: this is the formal deliverable. The report shows a
@@ -238,7 +240,14 @@ def build_pdf_bytes(state: ReconciliationState, *,
 
     notes (Step 11) is the web page's reviewer's notes, {break key: Note}
     from src/review_note.py: each prints under its break, in the breaks
-    table, in the DRAFT and the FINAL PDF alike.
+    table, in the DRAFT and the FINAL PDF alike. The drafts in state are
+    then the ones the reviewer signs (or would sign now); earlier, when it
+    lists any, is every other draft of a break's explanation (the page's
+    labels on lib/redraft.py's earlier), printed after the breaks table
+    under EARLIER_HEADING, each marked not signed. flags, when given, is
+    each break's flags as the page shows them, {break key: [Flag]}: a
+    redraft used carries its attribution flag; left at None, the figure
+    check's on each draft, as before.
     """
     notes = notes or {}
 
@@ -549,11 +558,28 @@ def build_pdf_bytes(state: ReconciliationState, *,
         story.append(brk_table)
         story.append(Spacer(1, 18))
 
+    # ── The drafts not signed (Step 11): each with its break and its
+    # label, then its text and its flags, or the line that says none
+    if earlier:
+        story.append(Paragraph(_pdf_safe(EARLIER_HEADING), S_H2))
+        story.append(Spacer(1, 4))
+        for item in earlier:
+            story.append(Paragraph("<b>{}</b>, {}".format(
+                _pdf_safe(item["label"]), _pdf_safe(item["status"])), S_BODY))
+            for para in item["text"].split("\n\n"):
+                if para.strip():
+                    story.append(Paragraph(
+                        _pdf_safe(para.strip()).replace("\n", "<br/>"), S_SMALL))
+            for line in item["flags"] or [figures.NOTHING_TO_FLAG]:
+                story.append(Paragraph(_pdf_safe(line), S_SMALL))
+            story.append(Spacer(1, 6))
+        story.append(Spacer(1, 10))
+
     # ── The figure check on the drafts (Step 9b) ─────────────────────
     if state.drafts:
         story.append(Paragraph(figures.BOX_TITLE, S_H2))
         story.append(Spacer(1, 4))
-        flags_by_break = figures.check_drafts(state)
+        flags_by_break = figures.check_drafts(state) if flags is None else flags
         for line in figures.box_lines(figures.all_flags(flags_by_break)):
             story.append(Paragraph(_pdf_safe(line), S_BODY))
         story.append(Spacer(1, 10))

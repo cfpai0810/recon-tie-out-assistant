@@ -178,13 +178,16 @@ class Test10dTheLiveCheck:
     def test_line16_the_new_prompt(self, tmp_path, monkeypatch):
         client = BreakClient()
         lines, _ = _live_check_run(client, tmp_path, monkeypatch)
+        # The breaks' lines and requests first; Step 11's redraft follows them
+        del lines[8:], client.requests[8:]
         assert [line["call"] for line in lines] == CALLS
         assert all(line["flags"] == [] for line in lines)
         assert [request["system"] for request in client.requests] == [SYSTEM] * 8
         assert client.requests[0]["messages"][0]["content"].startswith(INV_2214_PROMPT)
 
     def test_line16_the_branch_is_step10(self):
-        assert _live_check().BRANCH == "step10"
+        # Step 11 moved the live check on to its own branch
+        assert _live_check().BRANCH == "step11"
         source = (ROOT / "scripts" / "live_check.py").read_text(encoding="utf-8")
         assert "step9 head" not in source and "branch step9" not in source
 

@@ -13,6 +13,16 @@
 # reconciliation they were written for (its tolerances and its set of drafts),
 # are part of what is signed, never clear a flag, and are read only once the
 # result is signed.
+#
+# Step 11, the redraft: under a break's saved note, Redraft with this note asks
+# the model again for that break alone, with the break's own prompt, its
+# current explanation and follow-up, and the note (lib/redraft.py). The other
+# breaks are untouched. The redraft waits for Use the redraft or Keep the
+# current text, and Sign off waits with it. A redraft used is the break's
+# draft from then on, so the result's fingerprint changes; the notes stand,
+# as they belong to the reconciliation, not to a draft. A break whose
+# explanation came from the template is not offered a redraft
+# (TEMPLATE_NO_REDRAFT).
 # =============================================================================
 
 import copy
@@ -40,8 +50,9 @@ from streamlit_app.lib.errors import friendly_message, model_failure_message
 from streamlit_app.lib.audit import record_run
 from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.note_box import note_html
+from streamlit_app.lib import redraft
 from config import (
-    BANK_STATEMENT_FILE, CASH_BOOK_FILE, ENTITY_NAME, TOLERANCE_ABS,
+    BANK_STATEMENT_FILE, CASH_BOOK_FILE, ENTITY_NAME, MODEL, TOLERANCE_ABS,
     TOLERANCE_REL, DATA_DIR,
 )
 from src.step1_load import load, load_raw_table
@@ -52,12 +63,16 @@ from src.step6_resolve import (
     _resolution_from_choice, compute_resolved_position, _figures_hash,
     adjusted_part, adjustment_refusal,
 )
-from src.step5_narrate import narrate, _build_ai_prompt, _templated_draft
+from src.step5_narrate import (
+    SYSTEM_PROMPT, draft_from, draft_text, narrate, _build_ai_prompt,
+    _templated_draft,
+)
 from src.step7_record import build_pdf_bytes, result_text
 from src import figures, lineage
 from src.signoff import SCOPE_NOTE, WORD_HELP, WORD_LABEL, SignOff, sign_off
 from src.review_note import (
-    NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL, add_note,
+    CHOOSE_FIRST, NOTE_HEADING, NOTE_LIMIT, NOTE_MEANS, NOTE_SIGNED_REFUSAL,
+    add_note, diff_html,
 )
 from src.state import Break, BreakType, MatchType, ResolutionType, Resolution
 
@@ -460,6 +475,22 @@ _NOTES_FOR_KEY = "p5_notes_for"
 _NOTE_TEXT_PREFIX = "p5_note_text_"
 _NOTE_REFUSAL_PREFIX = "p5_note_refusal_"
 _DRAFTS_RUN_KEY = "p5_drafts_run"
+# The redrafts (Step 11), per break: each break's drafts, the first (the
+# model's) included, as lib/redraft.py builds them ({break key: drafts});
+# each redraft's explanation and follow-up ({break key: {n: Draft}}); and a
+# break's last redraft failure and refused press, each shown once
+_REDRAFTS_KEY = "p5_redrafts"
+_REDRAFT_PARTS_KEY = "p5_redraft_parts"
+_REDRAFT_FAILED_PREFIX = "p5_redraft_failed_"
+_REDRAFT_REFUSED_PREFIX = "p5_redraft_refused_"
+# Under a break's Redraft with this note: an explanation from the template,
+# and no key in the sidebar
+TEMPLATE_NO_REDRAFT = ("This explanation came from the template, not the model. "
+                       "A redraft rewrites the model's own draft, so it is not "
+                       "offered here.")
+NO_KEY_FOR_REDRAFT = "Paste your API key in the sidebar to ask for a redraft."
+DIFF_CAPTION = ("The changes from the current text: removed words are struck "
+                "through, added words are underlined.")
 
 if _RES_KEY not in st.session_state:
     st.session_state[_RES_KEY] = {}
@@ -535,6 +566,43 @@ def _get_draft(brk, state):
     return _templated_draft(brk, state.side_a_label, state.side_b_label), False
 
 
+def _used_redraft(brk):
+    """The break's redraft the reviewer used, as its entry in the break's
+    drafts (Step 11); None when the current draft is the first."""
+    chain = st.session_state.get(_REDRAFTS_KEY, {}).get(brk.stable_break_key)
+    if chain and redraft.current(chain)["n"] > 1:
+        return redraft.current(chain)
+    return None
+
+
+def _live_draft(brk, state):
+    """(draft, is_ai) on the live reconciliation (Step 11): as _get_draft,
+    but a redraft the reviewer used is the break's draft from then on. The
+    worked example reads _get_draft, as before."""
+    entry = _used_redraft(brk)
+    if entry is not None:
+        return st.session_state[_REDRAFT_PARTS_KEY][brk.stable_break_key][entry["n"]], True
+    return _get_draft(brk, state)
+
+
+def _break_flags(brk, state):
+    """A live break's flags, as its box shows them and signing acknowledges
+    them: a redraft used gives its own, its attribution flag included
+    (lib/redraft.py's flags_of); any other draft, the figure check's on it."""
+    entry = _used_redraft(brk)
+    if entry is not None:
+        return redraft.flags_of(entry)
+    return figures.check_draft(_live_draft(brk, state)[0], brk,
+                               state.side_a_label, state.side_b_label)
+
+
+def _flags_by_break(state):
+    """{break key: its flags} for every drafted break, in break order, as
+    figures.check_drafts gives them, with a redraft used's own (Step 11)."""
+    return {brk.stable_break_key: _break_flags(brk, state)
+            for brk in state.breaks if brk.stable_break_key in state.drafts}
+
+
 def _draft_explanations(state, client, tolerance_abs=None, tolerance_rel=None):
     """Call the real narrate phase; store drafts and prompts in session."""
     narrate_state = _reconcile(
@@ -552,9 +620,167 @@ def _draft_explanations(state, client, tolerance_abs=None, tolerance_rel=None):
     st.session_state[_PROMPTS_KEY] = prompts
 
 
+def _model_draft(brk):
+    """The break's first draft, when the model wrote it; None when it came
+    from the template or nothing was drafted."""
+    draft = st.session_state.get(_DRAFTS_KEY, {}).get(brk.stable_break_key)
+    return draft if draft is not None and draft.source == "model" else None
+
+
+def _chain(brk, state):
+    """The break's drafts (Step 11): for a break the model drafted, the
+    model's draft first, then each redraft; None for any other break, and
+    for a many-to-one suggestion, which takes no note. Started the first
+    time it is asked for."""
+    first = _model_draft(brk)
+    if first is None or brk.break_type == BreakType.MANY_TO_ONE_SUGGESTION:
+        return None
+    chains = st.session_state.setdefault(_REDRAFTS_KEY, {})
+    key = brk.stable_break_key
+    if key not in chains:
+        prompt = st.session_state.get(_PROMPTS_KEY, {}).get(key, "")
+        # narrate() keeps no call's tokens or seconds: None on record
+        chains[key] = [redraft.first_draft(
+            draft_text(first), figures.flag_records(figures.check_draft(
+                first, brk, state.side_a_label, state.side_b_label)),
+            system=SYSTEM_PROMPT, user=prompt, model_asked=MODEL,
+            model_served=first.model, input_tokens=None, output_tokens=None)]
+        st.session_state.setdefault(_REDRAFT_PARTS_KEY, {})[key] = {1: first}
+    return chains[key]
+
+
+def _waiting_anywhere():
+    """True while a redraft waits for the reviewer's choice on any break."""
+    return any(redraft.waiting(chain) is not None
+               for chain in st.session_state.get(_REDRAFTS_KEY, {}).values())
+
+
+def _redraft(brk, state, note):
+    """One redraft of the break's current draft with its note (Step 11),
+    this break alone, never retried: a reply that is not the JSON asked for
+    is unreadable_reply; one that is, is checked as the first draft was.
+    Returns the failure code, or None."""
+    key = brk.stable_break_key
+    chain = _chain(brk, state)
+    parent = redraft.current(chain)
+    system, user, result, seconds = redraft.ask(
+        client, SYSTEM_PROMPT, st.session_state.get(_PROMPTS_KEY, {}).get(key, ""),
+        parent["text"], note)
+    text = figure_check = outcome = None
+    if result.ok:
+        try:
+            new = draft_from(result)
+        except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+            outcome = "unreadable_reply"
+        else:
+            text = draft_text(new)
+            figure_check = figures.flag_records(figures.check_draft(
+                new, brk, state.side_a_label, state.side_b_label))
+    entry = redraft.redraft_entry(
+        chain, parent_text=parent["text"], note=note, system=system, user=user,
+        result=result, seconds=seconds, text=text, figure_check=figure_check,
+        outcome=outcome)
+    chain.append(entry)
+    if text is not None:
+        st.session_state[_REDRAFT_PARTS_KEY][key][entry["n"]] = new
+    return None if text is not None else entry["outcome"]
+
+
+def _press_redraft(brk, state, signed):
+    """A break's Redraft with this note (on_click). It runs before the page
+    is drawn, as Sign off does, so the boxes below it keep what was typed in
+    them. The rule decides first: a press on a refused button is refused,
+    and nothing is sent. Then one call, never retried."""
+    ss = st.session_state
+    key = brk.stable_break_key
+    chain = _chain(brk, state)
+    note = ss.get(_NOTES_KEY, {}).get(key)
+    if chain is None:
+        why = TEMPLATE_NO_REDRAFT
+    else:
+        why = redraft.refusal(signed=signed, note=note, drafts=chain)
+    if why is None and _waiting_anywhere():
+        why = CHOOSE_FIRST
+    if why is None and client is None:
+        why = NO_KEY_FOR_REDRAFT
+    if why is not None:
+        ss[_REDRAFT_REFUSED_PREFIX + key] = why
+        return
+    with st.spinner("Asking the model for a redraft..."):
+        ss[_REDRAFT_FAILED_PREFIX + key] = _redraft(brk, state, note)
+
+
+def _choose(brk, state, n, use):
+    """A break's Use the redraft, or Keep the current text (on_click). The
+    choice is never undone; a further redraft can be asked for, up to the
+    limit."""
+    redraft.choose(_chain(brk, state), n, use)
+
+
+def _render_waiting(brk, state):
+    """The break's redraft waiting for the reviewer's choice, as Redraft N
+    (its attempt): its explanation and follow-up, its changes from the
+    current text, its own box, and Use the redraft or Keep the current
+    text."""
+    key = brk.stable_break_key
+    chain = _chain(brk, state)
+    entry = None if chain is None else redraft.waiting(chain)
+    if entry is None:
+        return
+    new = st.session_state[_REDRAFT_PARTS_KEY][key][entry["n"]]
+    st.markdown("**Redraft {}**".format(entry["n"] - 1))
+    st.markdown('<div class="sc-narrative">{}</div>'.format(
+        _html.escape(new.explanation)), unsafe_allow_html=True)
+    st.caption("Suggested follow-up: {}".format(new.follow_up))
+    st.caption(DIFF_CAPTION)
+    st.markdown("<div class='sc-redraft-diff'>{}</div>".format(
+        diff_html(redraft.current(chain)["text"], entry["text"]).replace("$", "&#36;")),
+        unsafe_allow_html=True)
+    st.markdown(figure_box_html(redraft.flags_of(entry)), unsafe_allow_html=True)
+    use, keep = st.columns(2)
+    use.button(redraft.USE, key="p5_use_redraft_" + key, type="primary",
+               on_click=_choose, args=(brk, state, entry["n"], True))
+    keep.button(redraft.KEEP, key="p5_keep_text_" + key, on_click=_choose,
+                args=(brk, state, entry["n"], False))
+
+
+def _break_words(brk):
+    """A break as the outstanding list names it: its type and references."""
+    refs = ", ".join(dict.fromkeys(
+        r.reference for r in brk.side_a_records + brk.side_b_records
+        if r.reference))
+    return "{} {}".format(_BREAK_WORDS[brk.break_type], refs).strip()
+
+
+def _drafts_record(state):
+    """The drafts on the sign-off record (Step 11): each break the model
+    drafted, in break order, with every draft, and the draft signed; None
+    for both when the model drafted none."""
+    chains = [(brk.stable_break_key, _chain(brk, state)) for brk in state.breaks]
+    chains = [(key, chain) for key, chain in chains if chain is not None]
+    if not chains:
+        return None, None
+    return ({key: redraft.records(chain) for key, chain in chains},
+            {key: redraft.current(chain)["n"] for key, chain in chains})
+
+
+def _earlier(state):
+    """Every draft not signed, break by break, as the PDF lists them, each
+    labelled with its break (Step 11)."""
+    items = []
+    for brk in state.breaks:
+        chain = _chain(brk, state)
+        if chain is None:
+            continue
+        for item in redraft.earlier(chain, redraft.current(chain)["n"]):
+            items.append(dict(item, label="{}, {}".format(
+                _break_words(brk), item["label"])))
+    return items
+
+
 def _render_explanation(brk, state):
     """Render the explanation section on a break card with governance."""
-    draft, is_ai = _get_draft(brk, state)
+    draft, is_ai = _live_draft(brk, state)
     if is_ai:
         st.caption("AI explanation")
     else:
@@ -565,10 +791,9 @@ def _render_explanation(brk, state):
         unsafe_allow_html=True)
     st.caption("Suggested follow-up: {}".format(draft.follow_up))
     # Step 9b: the figure check's flags on this draft, the model's or the
-    # template's; the draft itself is never changed
-    st.markdown(figure_box_html(figures.check_draft(
-        draft, brk, state.side_a_label, state.side_b_label)),
-        unsafe_allow_html=True)
+    # template's; the draft itself is never changed. A redraft used (Step
+    # 11) shows its own, with its attribution flag
+    st.markdown(figure_box_html(_break_flags(brk, state)), unsafe_allow_html=True)
     if is_ai:
         prompts = st.session_state.get(_PROMPTS_KEY, {})
         prompt = prompts.get(brk.stable_break_key)
@@ -585,7 +810,7 @@ def _notes_scope(tolerance_abs, tolerance_rel):
     """The reconciliation the notes belong to: its tolerances and its set of
     drafts. New tolerances, or a new set of drafts (Draft explanations, or
     Try again, which clears them), are a new result whose breaks have no
-    note. Deciding a break does not change it."""
+    note. Deciding a break does not change it, nor does using a redraft."""
     drafts = (st.session_state.get(_DRAFTS_RUN_KEY, 0)
               if _DRAFTS_KEY in st.session_state else None)
     return (str(tolerance_abs), str(tolerance_rel), drafts)
@@ -593,17 +818,19 @@ def _notes_scope(tolerance_abs, tolerance_rel):
 
 def _standing_notes(scope, signed=False):
     """The notes that stand for this reconciliation, {break key: Note}. For
-    a new one, every note, replaced note and note box is cleared. Run before
-    the breaks are drawn. While a sign-off stands for the result on screen
-    (signed), its notes stand too: Try again on a run whose drafts all came
-    from the template gives the same result, still signed, and the notes
-    signed with it."""
+    a new one, every note, replaced note and note box is cleared, and so are
+    the redrafts (Step 11). Run before the breaks are drawn. While a sign-off
+    stands for the result on screen (signed), its notes stand too: Try again
+    on a run whose drafts all came from the template gives the same result,
+    still signed, and the notes signed with it."""
     ss = st.session_state
     if ss.get(_NOTES_FOR_KEY) != scope and signed and _NOTES_KEY in ss:
         ss[_NOTES_FOR_KEY] = scope
     if ss.get(_NOTES_FOR_KEY) != scope:
         ss[_NOTES_KEY] = {}
         ss[_NOTES_REPLACED_KEY] = []
+        ss[_REDRAFTS_KEY] = {}
+        ss[_REDRAFT_PARTS_KEY] = {}
         for key in [k for k in ss if str(k).startswith(_NOTE_TEXT_PREFIX)]:
             del ss[key]
         ss[_NOTES_FOR_KEY] = scope
@@ -631,7 +858,7 @@ def _shown(state):
     screen is not changed."""
     shown = copy.copy(state)
     shown.drafts = dict(state.drafts, **{
-        brk.stable_break_key: _get_draft(brk, state)[0] for brk in state.breaks})
+        brk.stable_break_key: _live_draft(brk, state)[0] for brk in state.breaks})
     return shown
 
 
@@ -664,14 +891,17 @@ def _add_note(key, signed):
     notes[key] = note
 
 
-def _render_break_note(brk, signed):
+def _render_break_note(brk, signed, state=None):
     """A break's Reviewer's note, under its explanation and follow-up: what
-    a note is, the note that stands, then the box to write one and Add note.
-    The name is the Sign-off section's. Read only once the result is
-    signed."""
+    a note is, the note that stands, then the box to write one, Add note,
+    and Redraft with this note, with the redraft waiting for the reviewer's
+    choice under it (Step 11). The name is the Sign-off section's. Read only
+    once the result is signed."""
     key = brk.stable_break_key
     note = st.session_state.get(_NOTES_KEY, {}).get(key)
     refusal = st.session_state.pop(_NOTE_REFUSAL_PREFIX + key, None)
+    failed = st.session_state.pop(_REDRAFT_FAILED_PREFIX + key, None)
+    refused = st.session_state.pop(_REDRAFT_REFUSED_PREFIX + key, None)
     st.markdown("**{}**".format(NOTE_HEADING))
     st.caption(NOTE_MEANS)
     if note is not None:
@@ -682,10 +912,32 @@ def _render_break_note(brk, signed):
                           "below. Adding a note again replaces it.")
     st.button("Add note", key="p5_add_note_" + key, on_click=_add_note,
               args=(key, signed), disabled=signed)
+    # The redraft (Step 11): once the model has drafted, offered while no
+    # redraft waits for this break's choice
+    offered = state is not None and _DRAFTS_KEY in st.session_state
+    chain = _chain(brk, state) if offered else None
+    if offered and (chain is None or redraft.waiting(chain) is None):
+        if chain is None:
+            why = TEMPLATE_NO_REDRAFT
+        else:
+            why = redraft.refusal(signed=signed, note=note, drafts=chain)
+        if why is None and _waiting_anywhere():
+            why = CHOOSE_FIRST
+        if why is None and client is None:
+            why = NO_KEY_FOR_REDRAFT
+        st.button(redraft.BUTTON, key="p5_redraft_" + key, disabled=why is not None,
+                  on_click=_press_redraft, args=(brk, state, signed))
+        if why is not None and why != NOTE_SIGNED_REFUSAL:
+            st.caption(why)
     if signed:
         st.caption(NOTE_SIGNED_REFUSAL)
-    if refusal:
-        st.warning(refusal)
+    for line in (refusal, refused):
+        if line:
+            st.warning(line)
+    if failed:
+        st.warning(model_failure_message(failed))
+    if offered:
+        _render_waiting(brk, state)
 
 
 # =============================================================================
@@ -734,8 +986,8 @@ def _render_open_break(brk, state, signed=False):
             return
 
         _render_explanation(brk, state)
-        # Step 11: the break's reviewer's note
-        _render_break_note(brk, signed)
+        # Step 11: the break's reviewer's note, and its redraft
+        _render_break_note(brk, signed, state)
 
         action = st.radio(
             "Resolution",
@@ -963,7 +1215,12 @@ def _sign_off(state, fingerprint, outstanding, links):
     with links (Step 9: every figure-check flag acknowledged, the input
     files, and the SHA-256 of the result signed; Step 11: the notes that
     stand, reviewer_notes, the notes they replaced, notes_replaced, and the
-    SHA-256 of the notes, signed_note_sha256)."""
+    SHA-256 of the notes, signed_note_sha256; the drafts of each break the
+    model drafted, drafts, and the draft signed of each, signed_draft). A
+    redraft waiting for the reviewer's choice is chosen first."""
+    if _waiting_anywhere():
+        st.session_state[_REFUSAL_KEY] = CHOOSE_FIRST
+        return
     signed, refusal = sign_off(
         st.session_state.get(_REVIEWER_KEY), st.session_state.get(_SIGN_KEY),
         already_signed=_SIGNED_OFF_KEY in st.session_state)
@@ -990,11 +1247,13 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
     refusal = st.session_state.pop(_REFUSAL_KEY, None)
 
     notes = _notes_in_order(state)
+    waiting = _waiting_anywhere()
     st.markdown("##### Sign-off")
     st.markdown("Signing says you have reviewed the breaks and your decisions above.")
     pdf_bytes = build_pdf_bytes(state, signoff=signed,
                                 tolerance_abs=tolerance_abs,
-                                tolerance_rel=tolerance_rel, notes=dict(notes))
+                                tolerance_rel=tolerance_rel, notes=dict(notes),
+                                earlier=_earlier(state), flags=_flags_by_break(state))
 
     if signed is not None:
         st.markdown("{}&nbsp; {}".format(
@@ -1019,8 +1278,8 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
         st.markdown("Nothing is outstanding.")
     # Step 9b: the summary lists every flag the figure check raised on the
     # drafts, and a sign-off keeps them, with the input files and the hash
-    # of the result signed (9c)
-    flags = figures.all_flags(figures.check_drafts(state))
+    # of the result signed (9c); a redraft used gives its own (Step 11)
+    flags = figures.all_flags(_flags_by_break(state))
     st.markdown(figure_box_html(flags), unsafe_allow_html=True)
     links = lineage.signoff_links(
         flags=figures.flag_records(flags), input_files_used=state.input_files,
@@ -1032,10 +1291,14 @@ def _render_signoff(state, tolerance_abs, tolerance_rel):
     links["reviewer_notes"] = ({key: note.record() for key, note in notes}
                                if notes else None)
     links["notes_replaced"] = list(st.session_state.get(_NOTES_REPLACED_KEY, []))
+    # Step 11: each break's drafts, and the draft signed
+    links["drafts"], links["signed_draft"] = _drafts_record(state)
     st.text_input("Reviewer name", key=_REVIEWER_KEY)
     st.text_input(WORD_LABEL, key=_SIGN_KEY, help=WORD_HELP)
     st.button("Sign off", key="btn_signoff", type="primary", on_click=_sign_off,
-              args=(state, fingerprint, outstanding, links))
+              args=(state, fingerprint, outstanding, links), disabled=waiting)
+    if waiting:
+        st.caption(CHOOSE_FIRST)
     st.caption(SCOPE_NOTE)
     if refusal:
         st.warning(refusal)
@@ -1264,7 +1527,7 @@ with tab_live:
         if _DRAFTS_KEY in st.session_state:
             n_ai = sum(
                 1 for brk in recon_state.breaks
-                if _get_draft(brk, recon_state)[1])
+                if _live_draft(brk, recon_state)[1])
             n_total = len(recon_state.breaks)
             failure = st.session_state.get(_FAILURE_KEY, "")
             if n_ai == n_total:
@@ -1310,7 +1573,7 @@ with tab_live:
 
         # -- Sign-off and the PDF (Phase D) -------------------------------
         for brk in recon_state.breaks:
-            draft, _ = _get_draft(brk, recon_state)
+            draft, _ = _live_draft(brk, recon_state)
             recon_state.drafts[brk.stable_break_key] = draft
 
         _render_signoff(recon_state, float(tol_abs_val), float(tol_rel_val))
